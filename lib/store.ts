@@ -70,7 +70,6 @@ export interface Db {
 
 const DB_PATH = path.join(process.cwd(), "data", "db.json");
 export const FX_INR = 88.5;
-const MODEL = "claude-sonnet-4.5 (via OpenRouter)";
 
 function historyFor(price: number, prevClose: number): number[] {
   const pts: number[] = [];
@@ -93,151 +92,37 @@ function priceRow(
   return { symbol, name, currency, fx: currency === "INR" ? FX_INR : 1, price, prevClose, history: historyFor(price, prevClose) };
 }
 
-function trade(
-  id: string,
-  time: string,
-  symbol: string,
-  side: Side,
-  qty: number,
-  price: number,
-  currency: "USD" | "INR",
-  reason: string,
-): Trade {
-  const fx = currency === "INR" ? FX_INR : 1;
-  return {
-    id,
-    time,
-    symbol,
-    side,
-    qty,
-    price,
-    currency,
-    fx,
-    totalUsd: +((qty * price) / fx).toFixed(2),
-    reason,
-    status: "FILLED",
-    tool: "execute_paper_trade",
-  };
-}
-
 // ---------------------------------------------------------------------------
-// Seed — 29 Nov 2026, SIMULATED prices (US market closed on a Sunday).
-// Maths checked: buys $16,629.12, sells $3,557.50, cash $86,928.38.
-// Holdings cost $13,149.12, market $13,426.62, unrealised +$277.50,
-// realised +$77.50, total P&L +$355.00, total value $100,355.00.
-// (Portfolio is computed from trades + current prices at runtime, so it
-//  always reconciles even as simulated prices tick.)
+// Clean start — 29 Nov 2026. ALL demo/seed data REMOVED (the 8 seed trades,
+// 26 seed activity entries and 24,412 seed tokens are gone, and the
+// sim-trader that minted fake trades is dead — see ensureLive below).
+// The book starts empty and only real data fills it:
+//   trades = []  activity = []  tokens = 0  holdings = []
+//   startingCash = $1,000 (the real wallet balance, not the old $100k book).
+// Price rows below are the last-known REAL Yahoo closes (fetched 29 Nov
+// 2026) used ONLY as a fallback until the first successful Yahoo fetch
+// overwrites them via /api/prices (lib/yahoo.ts). Nothing here is invented.
 // ---------------------------------------------------------------------------
 export function seedDb(): Db {
-  const trades: Trade[] = [
-    trade("t1", "2026-11-29T09:15:00+05:30", "AAPL", "BUY", 20, 256.8, "USD", "2.1% dip — mean-reversion buy"),
-    trade("t2", "2026-11-29T09:42:00+05:30", "NVDA", "BUY", 15, 182.4, "USD", "Breakout above 20-day MA — momentum buy"),
-    trade("t3", "2026-11-29T10:05:00+05:30", "RELIANCE.NS", "BUY", 30, 1485, "INR", "2.4% dip vs prev close — mean-reversion buy"),
-    trade("t4", "2026-11-29T10:38:00+05:30", "TSLA", "BUY", 8, 338.5, "USD", "RSI 41 — oversold bounce"),
-    trade("t5", "2026-11-29T11:12:00+05:30", "MSFT", "BUY", 10, 508.2, "USD", "Earnings momentum — trend follow"),
-    trade("t6", "2026-11-29T11:47:00+05:30", "AAPL", "SELL", 10, 261.3, "USD", "RSI 68 — take profit (+1.8%)"),
-    trade("t7", "2026-11-29T12:20:00+05:30", "TCS.NS", "BUY", 12, 3420, "INR", "1.9% dip — mean-reversion buy"),
-    trade("t8", "2026-11-29T13:05:00+05:30", "NVDA", "SELL", 5, 188.9, "USD", "RSI 71 — take profit (+3.6%)"),
-  ];
-
-  // One decision = 3 tool calls, ~1,400–2,400 tokens each. Fixed numbers
-  // (not random) so the seed is reproducible.
-  const activity: Activity[] = [];
-  trades.forEach((tr, i) => {
-    const base = `2026-11-29T${tr.time.slice(11, 16)}:00+05:30`;
-    const promptBase = 900 + i * 137;
-    activity.push(
-      {
-        id: `a${i * 3 + 1}`,
-        time: base,
-        tool: "get_quote",
-        model: MODEL,
-        promptTokens: 320,
-        completionTokens: 95,
-        totalTokens: 415,
-        latencyMs: 210 + i * 17,
-        status: "ok",
-        summary: `Fetched simulated quote for ${tr.symbol} @ ${tr.currency === "INR" ? "₹" : "$"}${tr.price}`,
-      },
-      {
-        id: `a${i * 3 + 2}`,
-        time: base,
-        tool: "analyze_stock",
-        model: MODEL,
-        promptTokens: promptBase,
-        completionTokens: 340 + i * 23,
-        totalTokens: promptBase + 340 + i * 23,
-        latencyMs: 1450 + i * 120,
-        status: "ok",
-        summary: `Analysed ${tr.symbol}: ${tr.reason}`,
-      },
-      {
-        id: `a${i * 3 + 3}`,
-        time: base,
-        tool: "execute_paper_trade",
-        model: MODEL,
-        promptTokens: 280,
-        completionTokens: 110,
-        totalTokens: 390,
-        latencyMs: 320 + i * 11,
-        status: "ok",
-        summary: `${tr.side} ${tr.qty} ${tr.symbol} @ ${tr.currency === "INR" ? "₹" : "$"}${tr.price} — $${tr.totalUsd.toFixed(2)} (paper)`,
-      },
-    );
-  });
-  // A couple of reporting calls after the trades.
-  activity.push(
-    {
-      id: "a25",
-      time: "2026-11-29T13:10:00+05:30",
-      tool: "log_to_github",
-      model: MODEL,
-      promptTokens: 210,
-      completionTokens: 60,
-      totalTokens: 270,
-      latencyMs: 480,
-      status: "ok",
-      summary: "Appended 8 trades to trade-log.md in the repo",
-    },
-    {
-      id: "a26",
-      time: "2026-11-29T13:12:00+05:30",
-      tool: "post_to_slack",
-      model: MODEL,
-      promptTokens: 190,
-      completionTokens: 75,
-      totalTokens: 265,
-      latencyMs: 390,
-      status: "ok",
-      summary: "Posted P&L summary to Slack: +$355.00 (+0.36%) today",
-    },
-  );
-
   return {
-    startingCash: 100000,
+    startingCash: 1000,
     prices: [
-      // BTC-USD first: the only live (24/7) market in the watchlist.
-      // Seed price is the live Yahoo quote on 29 Nov 2026 (~$58,327);
-      // prevClose is the 28 Nov daily close ($59,321.42). No BTC trades
-      // are seeded, so this row changes no portfolio total.
-      priceRow("BTC-USD", "Bitcoin", "USD", 58327, 59321.42),
-      priceRow("AAPL", "Apple Inc.", "USD", 262.15, 256.8),
-      priceRow("NVDA", "NVIDIA Corp.", "USD", 189.75, 182.4),
-      priceRow("TSLA", "Tesla Inc.", "USD", 345.8, 338.5),
+      // BTC-USD first: the only live (24/7) market. Fallback is the live
+      // Yahoo quote on 29 Nov 2026; prevClose is the 28 Nov daily close.
+      priceRow("BTC-USD", "Bitcoin", "USD", 59585.01, 59321.42),
+      // Real Yahoo Friday 27 Nov 2026 closes (prev = previous daily candle).
+      priceRow("AAPL", "Apple Inc.", "USD", 358.54, 355.58),
+      priceRow("NVDA", "NVIDIA Corp.", "USD", 150.49, 149.3),
+      priceRow("TSLA", "Tesla Inc.", "USD", 400.0, 380.14),
       // ANT: Anthropic — PUBLIC since 19 Nov 2026 (IPO $83, Nasdaq ANT).
-      // Seed price is the real Yahoo Friday 27 Nov 2026 close ($91.88);
-      // prevClose is the 25 Nov daily-candle close ($82.79). No ANT/GLD
-      // trades are seeded, so these rows change no portfolio total.
       priceRow("ANT", "Anthropic", "USD", 91.88, 82.79),
-      // GLD: SPDR Gold Shares — real Yahoo Friday 27 Nov 2026 close
-      // ($334.40); prevClose is the 25 Nov daily-candle close ($327.45).
       priceRow("GLD", "SPDR Gold Shares", "USD", 334.4, 327.45),
-      priceRow("MSFT", "Microsoft Corp.", "USD", 515.6, 508.2),
-      priceRow("RELIANCE.NS", "Reliance Industries", "INR", 1512.4, 1485),
-      priceRow("TCS.NS", "Tata Consultancy", "INR", 3485, 3420),
+      priceRow("MSFT", "Microsoft Corp.", "USD", 492.85, 489.93),
+      priceRow("RELIANCE.NS", "Reliance Industries", "INR", 1382.6, 1396.2),
+      priceRow("TCS.NS", "Tata Consultancy", "INR", 2572.5, 2640.3),
     ],
-    trades,
-    activity,
+    trades: [],
+    activity: [],
     lastTickAt: new Date().toISOString(),
     lastSimTradeAt: new Date().toISOString(),
   };
@@ -368,106 +253,14 @@ export function computePortfolio(db: Db): Portfolio {
 }
 
 // ---------------------------------------------------------------------------
-// Live simulation: add a paper trade every ~75s so the dashboard feels
-// live with no agent running yet.
-//
-// NOTE (29 Nov 2026): prices are NO LONGER random-walked here — they come
-// from real Yahoo Finance data via /api/prices (lib/yahoo.ts). Random
-// drift invented prices, so the tick block was removed. The sim-trader
-// below still mints trades (kill/keep decision still open with the user),
-// but it now trades at the REAL Yahoo price, not a drifted one.
+// Sim-trader — KILLED 29 Nov 2026. It used to mint a fake trade every ~75s
+// (with fabricated claude-sonnet-4.5 token entries) straight into db.json,
+// bypassing the wallet entirely. That is demo data, and the user ordered
+// all demo data removed. ensureLive is now a no-op kept only so the API
+// routes that call it do not need changing — it writes nothing and the
+// dashboard stays quiet until the REAL agent posts a real trade.
 // ---------------------------------------------------------------------------
-const SIM_REASONS_BUY = [
-  "1.8% dip — mean-reversion buy",
-  "RSI 38 — oversold bounce",
-  "Breakout above 20-day MA — momentum buy",
-  "1.5% dip vs prev close — mean-reversion buy",
-];
-const SIM_REASONS_SELL = [
-  "RSI 70 — take profit",
-  "Hit +3% target — take profit",
-  "Momentum fading — trim position",
-];
-
 export function ensureLive(db: Db): Db {
-  const now = Date.now();
-  let changed = false;
-
-  if (now - new Date(db.lastSimTradeAt).getTime() > 75000) {
-    const portfolio = computePortfolio(db);
-    const candidates = db.prices.filter((p) => {
-      const holding = portfolio.holdings.find((h) => h.symbol === p.symbol);
-      return holding ? holding.qty >= 2 : portfolio.cash > priceUsd(p) * 2;
-    });
-    if (candidates.length > 0) {
-      const p = candidates[Math.floor(Math.random() * candidates.length)];
-      const holding = portfolio.holdings.find((h) => h.symbol === p.symbol);
-      const sell = holding && holding.qty >= 3 && Math.random() < 0.4;
-      const qty = sell ? 1 + Math.floor(Math.random() * Math.min(3, holding!.qty)) : 2 + Math.floor(Math.random() * 4);
-      const reason = sell
-        ? SIM_REASONS_SELL[Math.floor(Math.random() * SIM_REASONS_SELL.length)]
-        : SIM_REASONS_BUY[Math.floor(Math.random() * SIM_REASONS_BUY.length)];
-      const id = `t${Date.now()}`;
-      const tr = trade(id, new Date(now).toISOString(), p.symbol, sell ? "SELL" : "BUY", qty, p.price, p.currency, reason);
-      db.trades.push(tr);
-      const prompt = 1000 + Math.floor(Math.random() * 900);
-      const completion = 300 + Math.floor(Math.random() * 250);
-      db.activity.push(
-        {
-          id: `a${Date.now()}q`,
-          time: new Date(now).toISOString(),
-          tool: "get_quote",
-          model: MODEL,
-          promptTokens: 320,
-          completionTokens: 95,
-          totalTokens: 415,
-          latencyMs: 180 + Math.floor(Math.random() * 200),
-          status: "ok",
-          summary: `Fetched quote for ${p.symbol} @ ${p.currency === "INR" ? "₹" : "$"}${p.price} (real Yahoo price)`,
-        },
-        {
-          id: `a${Date.now()}a`,
-          time: new Date(now).toISOString(),
-          tool: "analyze_stock",
-          model: MODEL,
-          promptTokens: prompt,
-          completionTokens: completion,
-          totalTokens: prompt + completion,
-          latencyMs: 1200 + Math.floor(Math.random() * 900),
-          status: "ok",
-          summary: `Analysed ${p.symbol}: ${reason}`,
-        },
-        {
-          id: `a${Date.now()}x`,
-          time: new Date(now).toISOString(),
-          tool: "execute_paper_trade",
-          model: MODEL,
-          promptTokens: 280,
-          completionTokens: 110,
-          totalTokens: 390,
-          latencyMs: 250 + Math.floor(Math.random() * 200),
-          status: "ok",
-          summary: `${sell ? "SELL" : "BUY"} ${qty} ${p.symbol} @ ${p.currency === "INR" ? "₹" : "$"}${p.price} — $${tr.totalUsd.toFixed(2)} (paper)`,
-        },
-        {
-          id: `a${Date.now()}g`,
-          time: new Date(now).toISOString(),
-          tool: "log_to_github",
-          model: MODEL,
-          promptTokens: 210,
-          completionTokens: 60,
-          totalTokens: 270,
-          latencyMs: 400 + Math.floor(Math.random() * 200),
-          status: "ok",
-          summary: `Logged ${tr.side} ${qty} ${p.symbol} to trade-log.md`,
-        },
-      );
-      db.lastSimTradeAt = new Date(now).toISOString();
-      changed = true;
-    }
-  }
-
-  if (changed) saveDb(db);
   return db;
 }
 

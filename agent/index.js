@@ -544,7 +544,7 @@ async function runCycle(n) {
     return;
   }
   log(`  wallet: balance $${wallet.balance.toLocaleString("en-US", { minimumFractionDigits: 2 })} (${wallet.entries} ledger entries, verified=${wallet.verified}) — this is the trading cash`);
-  log(`  portfolio (old $100k book, seed trades only): cash $${portfolio.cash}, invested $${portfolio.investedUsd}, total $${portfolio.totalValue}, trades ${portfolio.tradeCount}`);
+  log(`  portfolio (real book): cash $${portfolio.cash}, invested $${portfolio.investedUsd}, total $${portfolio.totalValue}, trades ${portfolio.tradeCount}`);
   portfolio = { ...portfolio, cash: wallet.balance };
 
   const quotes = [];

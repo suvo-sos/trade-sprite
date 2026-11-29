@@ -167,8 +167,8 @@ export default function Home() {
     get_quote: "Fetches a real price quote (Yahoo Finance) for one symbol — the input the agent decides on.",
     analyze_stock: "Scores all 5 symbols on the rule (SELL ≥3% gain first, else BUY ≥2% dip) and logs the full ranking — the decision step.",
     execute_paper_trade: "Posts the one picked trade. The wallet enforces it server-side (402 if over balance, 400 if overselling).",
-    log_to_github: "Logs the trade to GitHub (seed demo activity — the live rule-based agent does not call this).",
-    post_to_slack: "Posts a trade alert to Slack (seed demo activity — the live rule-based agent does not call this).",
+    log_to_github: "Logs the trade to GitHub.",
+    post_to_slack: "Posts a trade alert to Slack.",
   };
 
   // Sidebar derivations — all from the same fetched API data, nothing invented.
@@ -315,7 +315,7 @@ export default function Home() {
             {/* Portfolio summary — the money picture in one place */}
             <Card>
               <CardHeader>
-                <CardTitle>Portfolio — $100k seed book</CardTitle>
+                <CardTitle>Portfolio — $1,000 real book</CardTitle>
                 <Badge variant={portfolio && portfolio.totalPnlUsd >= 0 ? "success" : "danger"}>
                   {portfolio ? `${portfolio.totalPnlUsd >= 0 ? "+" : ""}${usd(portfolio.totalPnlUsd)} (${pct(portfolio.totalPnlPct)})` : "…"}
                 </Badge>
@@ -326,7 +326,7 @@ export default function Home() {
                 <div className="kv"><span className="k">Invested</span><span className="v mono">{portfolio ? usd(portfolio.investedUsd) : "…"}</span></div>
                 <div className="kv"><span className="k">Day P&amp;L</span><span className={`v mono ${portfolio && portfolio.dayPnlUsd >= 0 ? "pos" : "neg"}`}>{portfolio ? `${portfolio.dayPnlUsd >= 0 ? "+" : ""}${usd(portfolio.dayPnlUsd)}` : "…"}</span></div>
               </div>
-              <div className="sub">Seed demo book — separate from the wallet. Realised {portfolio ? usd(portfolio.realisedUsd) : "…"} • Unrealised {portfolio ? usd(portfolio.unrealisedUsd) : "…"}</div>
+              <div className="sub">Real book — cash is the $1,000 wallet. Realised {portfolio ? usd(portfolio.realisedUsd) : "…"} • Unrealised {portfolio ? usd(portfolio.unrealisedUsd) : "…"}</div>
             </Card>
 
             {/* Universe */}
@@ -358,7 +358,7 @@ export default function Home() {
             <Card>
               <CardHeader>
                 <CardTitle>Trades — what it bought, at what price, when</CardTitle>
-                <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>{trades.length} trades • {agentTrades.length} agent / {seedTrades.length} seed / {simTrades.length} sim</span>
+                <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>{trades.length} trades • {agentTrades.length} agent</span>
               </CardHeader>
               {latestTrade && <div className="sub" style={{ marginTop: 0 }}>Latest: {latestTrade.side} {latestTrade.qty} {latestTrade.symbol} @ {fmtPrice(latestTrade.price, latestTrade.currency)} • {fmtTime(latestTrade.time)}</div>}
               <div style={{ marginTop: 8 }}>
@@ -399,7 +399,7 @@ export default function Home() {
             <Card>
               <CardHeader>
                 <CardTitle>Token usage</CardTitle>
-                <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>real agent: {agentTokens.toLocaleString()} tok • seed demo: {seedTokens.toLocaleString()} tok</span>
+                <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>real agent: {agentTokens.toLocaleString()} tok</span>
               </CardHeader>
               {tokens ? (
                 <>
@@ -415,7 +415,7 @@ export default function Home() {
                       <div key={model} className="kv"><span className="k">{model}</span><span className="v mono">{v.total.toLocaleString()} tokens</span></div>
                     ))}
                   </div>
-                  <div className="sub">Real agent calls log 0 tokens (rule-based, no LLM) — {agentTokens.toLocaleString()} real agent tokens vs {seedTokens.toLocaleString()} seed demo tokens in the total above. Seed demo activity is labelled, not counted as agent work.</div>
+                  <div className="sub">No demo data — the book starts clean. Real agent calls log 0 tokens (rule-based, no LLM) unless an OpenRouter call runs, in which case its real usage is logged.</div>
                 </>
               ) : "Loading…"}
             </Card>
