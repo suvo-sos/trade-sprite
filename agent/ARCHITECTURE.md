@@ -1,5 +1,10 @@
 # Trade Sprite — Agent Architecture v2 (Super Agent)
 
+**Mission:** grow the starting $1,000 as much as possible — for people in
+need. Targets: $1,500 → $2,000 → $3,000 → $5,000 → $10,000 → $100,000.
+Crossing a target means a gift goes to people in need; the agent checks
+every cycle and posts a `milestone` entry the moment one is crossed.
+
 Built from web research on multi-tool agents (ReAct, Yao et al. 2023; Anthropic's
 "agents vs workflows" guidance; production trading-agent tool patterns).
 

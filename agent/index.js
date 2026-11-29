@@ -28,6 +28,17 @@
  * BTC-USD and MSFT are NOT traded by this agent any more (BTC-USD stays
  * on the dashboard chart for viewing only).
  *
+ * MISSION — the reason the agent trades:
+ *   Grow the starting $1,000 as much as possible. The money is not for
+ *   keeping — when the portfolio crosses a target, a gift goes to people
+ *   in need. Targets, in order:
+ *     $1,500 (1st) → $2,000 (2nd) → $3,000 → $5,000 → $10,000 → $100,000.
+ *   The agent tracks these targets every cycle (see checkMilestones):
+ *   the moment the portfolio total crosses one, it posts a `milestone`
+ *   activity entry and records it in work/state.json, so the gift moment
+ *   is never missed. The mission is part of the agent's instructions
+ *   (header + LLM system prompt), not just a comment.
+ *
  * Strategy (simple, explainable mean-reversion, ALL-IN / ALL-OUT,
  * PICK-ONE per cycle):
  *   Every cycle the agent fetches all 5 quotes, scores them on the same
@@ -156,6 +167,14 @@ const SYMBOLS = [
 const BUY_DIP_PCT = Number(process.env.BUY_DIP_PCT || 2); // buy when down >= this % vs prev close
 const SELL_GAIN_PCT = Number(process.env.SELL_GAIN_PCT || 3); // sell when up >= this % vs avg cost
 const SLEEP_AFTER_TRADE_MS = Number(process.env.SLEEP_AFTER_TRADE_MS || 5 * 60 * 1000); // 5 min wakeup
+
+// MISSION — grow the starting $1,000 as much as possible, for people in
+// need. Targets in order; crossing one means a gift goes to people in need.
+const MISSION_TARGETS = [1500, 2000, 3000, 5000, 10000, 100000];
+const MISSION =
+  "Grow the starting $1,000 as much as possible. The money is for people in need: " +
+  "when the portfolio crosses a target — $1,500 first, then $2,000, $3,000, $5,000, $10,000, $100,000 — " +
+  "a gift goes to people in need. Trade to reach the next target.";
 // No per-trade cap (MAX_TRADE_USD removed at the user's request): a BUY
 // uses ALL available cash. The only limits left are the hard guards —
 // never spend more than the cash on hand, never go negative, never sell
@@ -199,25 +218,51 @@ function journal(file, record) {
 }
 
 // Persistent agent state (survives restarts): the post-trade sleep
-// (cooldownUntil) and the open trades (symbol -> { tradeId, entry, qty,
-// stop, target }). Loaded once at startup, written by saveState().
-let agentState = { cooldownUntil: 0, openTrades: {} };
+// (cooldownUntil), the open trades (symbol -> { tradeId, entry, qty,
+// stop, target }), and the mission milestones already hit.
+let agentState = { cooldownUntil: 0, openTrades: {}, milestonesHit: [] };
 function loadAgentState() {
   try {
     const s = JSON.parse(fs.readFileSync(path.join(WORK_DIR, "state.json"), "utf-8"));
     agentState = {
       cooldownUntil: typeof s.cooldownUntil === "number" ? s.cooldownUntil : 0,
       openTrades: s.openTrades && typeof s.openTrades === "object" ? s.openTrades : {},
+      milestonesHit: Array.isArray(s.milestonesHit) ? s.milestonesHit : [],
     };
-  } catch { agentState = { cooldownUntil: 0, openTrades: {} }; }
+  } catch { agentState = { cooldownUntil: 0, openTrades: {}, milestonesHit: [] }; }
 }
 function saveState(state) {
   try {
     fs.writeFileSync(
       path.join(WORK_DIR, "state.json"),
-      JSON.stringify({ ...state, cooldownUntil: agentState.cooldownUntil, openTrades: agentState.openTrades }, null, 2),
+      JSON.stringify({ ...state, cooldownUntil: agentState.cooldownUntil, openTrades: agentState.openTrades, milestonesHit: agentState.milestonesHit }, null, 2),
     );
   } catch { /* best-effort */ }
+}
+
+// MISSION milestones — when the portfolio total crosses a target, the
+// agent posts a `milestone` activity entry (a gift goes to people in
+// need) and records it so it fires exactly once per target.
+async function checkMilestones(totalValue) {
+  for (const target of MISSION_TARGETS) {
+    if (totalValue >= target && !agentState.milestonesHit.includes(target)) {
+      agentState.milestonesHit.push(target);
+      log(`  MILESTONE REACHED: portfolio $${totalValue} crossed $${target.toLocaleString()} — a gift goes to people in need`);
+      await postActivity({
+        tool: "milestone",
+        model: RULE_MODEL,
+        promptTokens: 0,
+        completionTokens: 0,
+        latencyMs: 0,
+        status: "ok",
+        summary: `MILESTONE REACHED: portfolio $${totalValue.toLocaleString()} crossed the $${target.toLocaleString()} target — a gift goes to people in need`,
+      });
+      journal("decisions.jsonl", { type: "milestone", time: ts(), target, portfolioTotal: totalValue });
+    }
+  }
+}
+function nextMilestone() {
+  return MISSION_TARGETS.find((t) => !agentState.milestonesHit.includes(t)) ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -631,7 +676,7 @@ async function postActivity({ tool, model, promptTokens, completionTokens, laten
 // working context (last few cycle one-liners) + the tool observations,
 // never the full journal.
 // ---------------------------------------------------------------------------
-async function llmAnalysis(quotes, holdings, newsDigest = "", toolDigest = "") {
+async function llmAnalysis(quotes, holdings, newsDigest = "", toolDigest = "", missionLine = "") {
   const key = process.env.OPENROUTER_API_KEY;
   if (!key) return null;
   const model = process.env.OPENROUTER_MODEL || "openai/gpt-4o-mini";
@@ -643,6 +688,7 @@ async function llmAnalysis(quotes, holdings, newsDigest = "", toolDigest = "") {
     const newsBlock = newsDigest ? `\nLatest headlines (Firecrawl news):\n${newsDigest}` : "";
     const toolBlock = toolDigest ? `\nTool readings:\n${toolDigest}` : "";
     const contextBlock = contextLog.length ? `\nRecent context:\n${contextLog.slice(-5).join("\n")}` : "";
+    const missionBlock = missionLine ? `\nMission: ${missionLine}` : "";
     const { data } = await fetchJson("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
       headers: {
@@ -654,8 +700,8 @@ async function llmAnalysis(quotes, holdings, newsDigest = "", toolDigest = "") {
       body: JSON.stringify({
         model,
         messages: [
-          { role: "system", content: "You are a paper-trading assistant. Reply in one short sentence per stock: BUY, SELL or HOLD and why. No real money is involved." },
-          { role: "user", content: `Quotes (TSLA, NVDA, ANT, GLD, AAPL — paper trading, Friday-close replay, US market closed):\n${lines.join("\n")}${newsBlock}${toolBlock}${contextBlock}\nRule: score all 5, SELL first if a holding is up >=3% vs avg cost or at its stop-loss, else BUY the biggest dip >=2% vs prev close. At most 1 trade.` },
+          { role: "system", content: `You are a paper-trading assistant. ${MISSION} Reply in one short sentence per stock: BUY, SELL or HOLD and why. No real money is involved.` },
+          { role: "user", content: `Quotes (TSLA, NVDA, ANT, GLD, AAPL — paper trading, Friday-close replay, US market closed):\n${lines.join("\n")}${newsBlock}${toolBlock}${contextBlock}${missionBlock}\nRule: score all 5, SELL first if a holding is up >=3% vs avg cost or at its stop-loss, else BUY the biggest dip >=2% vs prev close. At most 1 trade.` },
         ],
         max_tokens: 300,
       }),
@@ -942,6 +988,12 @@ async function runCycle(n) {
   }
   log(`  wallet: balance $${wallet.balance.toLocaleString("en-US", { minimumFractionDigits: 2 })} (${wallet.entries} ledger entries, verified=${wallet.verified}) — this is the trading cash`);
   log(`  portfolio (real book): cash $${portfolio.cash}, invested $${portfolio.investedUsd}, total $${portfolio.totalValue}, trades ${portfolio.tradeCount}`);
+  // MISSION — check the giving targets every cycle (fires once per target).
+  await checkMilestones(portfolio.totalValue);
+  const target = nextMilestone();
+  const missionLine = target
+    ? `${MISSION} Next target: $${target.toLocaleString()} (portfolio now $${portfolio.totalValue.toLocaleString()}).`
+    : `${MISSION} All targets reached — portfolio $${portfolio.totalValue.toLocaleString()}.`;
   // Per-holding performance from the inner API (avg cost vs now, P&L $/%).
   for (const h of portfolio.holdings || []) {
     const pnlPct = typeof h.pnlPct === "number" ? h.pnlPct : (h.costUsd ? ((h.unrealisedUsd / h.costUsd) * 100) : 0);
@@ -1056,7 +1108,7 @@ async function runCycle(n) {
   if (lookSymbol) chartSig = await deepChartLook(lookSymbol);
 
   // Optional LLM analysis (advisory; decision stays with the rule).
-  const llm = await llmAnalysis(quotes, holdings, newsDigest, toolDigest);
+  const llm = await llmAnalysis(quotes, holdings, newsDigest, toolDigest, missionLine);
   await postActivity({
     tool: "analyze_stock",
     model: llm ? llm.model : RULE_MODEL,
@@ -1228,6 +1280,7 @@ async function main() {
   ensureWorkDir();
   loadAgentState();
   log(`Trade Sprite agent v2 starting — dashboard ${DASHBOARD_URL}, interval ${INTERVAL_MS}ms, dry-run=${DRY_RUN}, once=${ONCE}`);
+  log(`MISSION: ${MISSION} Targets: ${MISSION_TARGETS.map((t) => "$" + t.toLocaleString()).join(" → ")} | Next: ${nextMilestone() ? "$" + nextMilestone().toLocaleString() : "all reached"} | Hit so far: ${agentState.milestonesHit.map((t) => "$" + t.toLocaleString()).join(", ") || "none"}`);
   log(`Symbols (PICK-ONE): ${SYMBOLS.map((s) => s.symbol).join(", ")} — score all 5 each cycle, trade at most 1 | TAKE-LOSS at stop (entry - 1.5x ATR) | SELL gain >= ${SELL_GAIN_PCT}% (priority, ALL-OUT) | BUY dip >= ${BUY_DIP_PCT}% (biggest dip, ALL-IN full WALLET cash) | no per-trade cap | cash = wallet balance ($1,000 start)`);
   log(`Price source: ${process.env.FINNHUB_API_KEY ? "Finnhub (key set)" : "Yahoo Finance (no key)"} | LLM analysis: ${process.env.OPENROUTER_API_KEY ? "OpenRouter (key set)" : "OFF — rule-based, 0 tokens"}`);
   log(`News: ${FIRECRAWL_API_KEY ? "Firecrawl (key set, 30-min cache per symbol)" : "OFF — no FIRECRAWL_API_KEY"} | Work dir: ${WORK_DIR} (cycles.jsonl, decisions.jsonl, state.json, news/, trades/, context.md) | Full Data API: GET /api/agent/state | Tools: ${Tools.TOOLS.map((t) => t.name).join(", ")}`);
