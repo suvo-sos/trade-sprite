@@ -6,5 +6,10 @@ export const runtime = "nodejs";
 
 export async function GET() {
   const db = ensureLive(loadDb());
-  return NextResponse.json({ ...computePortfolio(db), asOf: new Date().toISOString(), simulated: true });
+  return NextResponse.json({
+    ...computePortfolio(db),
+    asOf: new Date().toISOString(),
+    simulated: false,
+    priceSource: "yahoo-finance (real closes; BTC live, US/Indian Friday 27 Nov close replay)",
+  });
 }

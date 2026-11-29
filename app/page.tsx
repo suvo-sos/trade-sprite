@@ -6,7 +6,8 @@ import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import TradingChart from "../components/TradingChart";
 
-interface Price { symbol: string; name: string; currency: "USD" | "INR"; fx: number; price: number; prevClose: number; history: number[]; priceUsd: number; changePct: number; }
+interface ChartCandle { time: number; open: number; high: number; low: number; close: number; }
+interface Price { symbol: string; name: string; currency: "USD" | "INR"; fx: number; price: number; prevClose: number; history: number[]; historyTimes?: number[]; candles?: ChartCandle[]; source?: "live" | "replay" | "simulated"; historyKind?: "intraday-5m" | "daily"; asOf?: string; stale?: boolean; priceUsd: number; changePct: number; }
 interface Trade { id: string; time: string; symbol: string; side: "BUY" | "SELL"; qty: number; price: number; currency: "USD" | "INR"; totalUsd: number; reason: string; status: string; tool: string; }
 interface Holding { symbol: string; qty: number; avgPrice: number; currency: "USD" | "INR"; currentPrice: number; marketValueUsd: number; unrealisedUsd: number; }
 interface Portfolio { startingCash: number; cash: number; investedUsd: number; totalValue: number; totalPnlUsd: number; totalPnlPct: number; dayPnlUsd: number; dayPnlPct: number; realisedUsd: number; unrealisedUsd: number; holdings: Holding[]; tradeCount: number; }
@@ -104,6 +105,32 @@ export default function Home() {
   // this list replaces it, so no trade appears twice).
   const tradesDesc = trades.slice().reverse();
 
+  // --- REAL agent data vs seed/demo data (nothing silently mixed) ---
+  // A trade is a REAL agent trade only if it has a wallet ledger entry
+  // (POST /api/trades books the wallet atomically with the trade; the
+  // sim-trader bypasses the wallet, and the 8 seed trades predate it).
+  const agentTradeIds = new Set((wallet?.entries ?? []).map((e) => e.tradeId).filter(Boolean) as string[]);
+  const isSeedTrade = (t: Trade) => /^t[1-8]$/.test(t.id);
+  const tradeSource = (t: Trade): "AGENT" | "SEED DEMO" | "SIM" =>
+    agentTradeIds.has(t.id) ? "AGENT" : isSeedTrade(t) ? "SEED DEMO" : "SIM";
+  const agentTrades = trades.filter((t) => tradeSource(t) === "AGENT");
+  const seedTrades = trades.filter((t) => tradeSource(t) === "SEED DEMO");
+  const simTrades = trades.filter((t) => tradeSource(t) === "SIM");
+  // Real agent activity = entries the rule-based agent actually posted
+  // (model "rule-based (no LLM)": get_quote / analyze_stock per cycle,
+  // execute_paper_trade). Seed + sim activity is claude-sonnet-4.5.
+  const agentActivity = activity.filter((a) => a.model === "rule-based (no LLM)");
+  const seedActivity = activity.filter((a) => a.model !== "rule-based (no LLM)");
+  const agentTokens = agentActivity.reduce((s, a) => s + a.totalTokens, 0);
+  const seedTokens = seedActivity.reduce((s, a) => s + a.totalTokens, 0);
+  const lastAgentMs = Math.max(0, ...[...agentActivity.map((a) => new Date(a.time).getTime()), ...agentTrades.map((t) => new Date(t.time).getTime())].filter((n) => !Number.isNaN(n)));
+  const lastAgentCycle = lastAgentMs ? fmtTime(new Date(lastAgentMs).toISOString()) : null;
+  // The agent loops every 60s — a real cycle within the last 10 minutes
+  // means it is actually running right now. Anything older means it is
+  // stopped (e.g. Fly trial limit) and the panel must say so, not fake
+  // a "last cycle now" from seed/sim timestamps.
+  const agentLive = lastAgentMs > 0 && Date.now() - lastAgentMs < 10 * 60 * 1000;
+
   // Sidebar derivations — all from the same fetched API data, nothing invented.
   const UNIVERSE = ["TSLA", "NVDA", "ANT", "GLD", "AAPL"];
   const holdingBySym = new Map((portfolio?.holdings ?? []).map((h) => [h.symbol, h]));
@@ -117,8 +144,16 @@ export default function Home() {
   const buyPick = universeRows.filter((r) => r.price && r.price.changePct <= -2).sort((a, b) => (a.price as Price).changePct - (b.price as Price).changePct)[0];
   const agentPick = sellPick?.symbol ?? buyPick?.symbol ?? null;
   const agentPickKind = sellPick ? "SELL" : buyPick ? "BUY" : null;
-  const lastCycleMs = Math.max(0, ...[...activity.map((a) => new Date(a.time).getTime()), ...trades.map((t) => new Date(t.time).getTime())].filter((n) => !Number.isNaN(n)));
-  const lastCycle = lastCycleMs ? fmtTime(new Date(lastCycleMs).toISOString()) : null;
+  // Chart labels from the REAL price row: BTC is live intraday, equities
+  // are the real Friday 27 Nov 2026 close (replay), stale rows are labelled.
+  const chartAsOf = chartPrice?.asOf ? new Date(chartPrice.asOf).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric" }) : null;
+  const chartDataLabel = chartPrice
+    ? chartPrice.source === "live"
+      ? `Live — ${chartPrice.candles?.length ?? chartPrice.history.length} × 5-min candles, last ${chartAsOf ?? ""}`
+      : chartPrice.source === "replay"
+        ? `${chartPrice.candles?.length ?? chartPrice.history.length} daily candles • last close ${chartAsOf ?? ""} (real Yahoo data)`
+        : "Simulated fallback — Yahoo unreachable"
+    : "";
 
   return (
     <>
@@ -126,7 +161,7 @@ export default function Home() {
         <div className="topbar-inner">
           <div className="brand">
             <span className="brand-name">Trade <span>Sprite</span></span>
-            <Badge>PAPER TRADING • DEMO • SIMULATED PRICES</Badge>
+            <Badge>PAPER TRADING • DEMO • REAL PRICES (YAHOO)</Badge>
           </div>
           <div className="topbar-right">
             <span className="live"><span className="dot" /> LIVE — every 3s</span>
@@ -145,27 +180,33 @@ export default function Home() {
           <Card className="card-flat">
             <div className="intro" style={{ margin: 0 }}>
               A paper-trading stock agent that lives on a Fly Sprite. It watches Bitcoin + US stocks, decides on
-              prices, and places <b>demo trades only</b>. Bitcoin is <b>live (24/7)</b>; US stock prices here are
-              <b> Friday-close replay</b> (US market closed Sun 29 Nov 2026) — not live market data, and nothing
-              here is investment advice.
+              prices, and places <b>demo trades only</b>. Prices are <b>real Yahoo Finance data</b>: Bitcoin is
+              <b> live (24/7)</b>; US + Indian stock prices here are the real <b>Friday 27 Nov 2026 closes</b>
+              (replay — markets closed Sun 29 Nov 2026), not live market data, and nothing here is investment advice.
               {error ? <span style={{ color: "var(--destructive)" }}> API error: {error}</span> : ""}
             </div>
           </Card>
 
-          {/* 2. Agent */}
+          {/* 2. Agent — real status: LIVE only if a real agent cycle ran in the last 10 min */}
           <Card>
             <CardHeader>
-              <CardTitle>Agent — live</CardTitle>
-              <Badge variant="accent">● LIVE</Badge>
+              <CardTitle>Agent — {agentLive ? "live" : "stopped"}</CardTitle>
+              {agentLive ? <Badge variant="accent">● LIVE</Badge> : <Badge variant="danger">■ STOPPED</Badge>}
             </CardHeader>
-            <div className="sub" style={{ marginTop: 0 }}>Rule-based (no LLM) — picks one of 5 symbols a cycle, all-in with the $1,000 wallet.</div>
+            <div className="sub" style={{ marginTop: 0 }}>
+              {agentLive
+                ? "Rule-based (no LLM) — picks one of 5 symbols a cycle, all-in with the $1,000 wallet."
+                : "Rule-based (no LLM) — picks one of 5 symbols a cycle, all-in with the $1,000 wallet. The agent machine is currently stopped (Fly trial limit), so no live cycles are running — the numbers below are the last real cycles, not a live feed."}
+            </div>
             <div style={{ marginTop: 12 }}>
               <div className="kv"><span className="k">Model</span><span className="v mono">rule-based (no LLM)</span></div>
               <div className="kv"><span className="k">Tokens / cycle</span><span className="v mono">0</span></div>
               <div className="kv"><span className="k">Loop</span><span className="v mono">every 60s</span></div>
-              <div className="kv"><span className="k">Last cycle</span><span className="v mono">{lastCycle ?? "…"}</span></div>
-              <div className="kv"><span className="k">Trades logged</span><span className="v mono">{trades.length}</span></div>
-              <div className="kv"><span className="k">Tool calls logged</span><span className="v mono">{activity.length}</span></div>
+              <div className="kv"><span className="k">Last real cycle</span><span className="v mono">{lastAgentCycle ?? "no live cycle yet"}</span></div>
+              <div className="kv"><span className="k">Agent trades (real)</span><span className="v mono">{agentTrades.length}</span></div>
+              <div className="kv"><span className="k">Seed demo trades</span><span className="v mono">{seedTrades.length}</span></div>
+              <div className="kv"><span className="k">Sim-trader trades</span><span className="v mono">{simTrades.length}</span></div>
+              <div className="kv"><span className="k">Agent tool calls (real)</span><span className="v mono">{agentActivity.length}</span></div>
             </div>
           </Card>
 
@@ -264,7 +305,7 @@ export default function Home() {
                     <span><span className={`pill ${t.side === "BUY" ? "pill-buy" : "pill-sell"}`}>{t.side}</span> <b>{t.symbol}</b> <span className="mono">{t.qty} @ {fmtPrice(t.price, t.currency)}</span>{i === 0 ? " ★ latest" : ""}</span>
                     <span className="mono trade-total">{usd(t.totalUsd)}</span>
                   </div>
-                  <div className="trade-line2 mono">{fmtTime(t.time)} • <span className="pill pill-muted">{t.status}</span> • {t.tool}</div>
+                  <div className="trade-line2 mono">{fmtTime(t.time)} • <span className="pill pill-muted">{t.status}</span> • {t.tool} • <span className="pill pill-muted">{tradeSource(t)}</span></div>
                   <div className="trade-reason">{t.reason}</div>
                 </div>
               ))}
@@ -296,7 +337,7 @@ export default function Home() {
           <Card>
             <CardHeader>
               <CardTitle>Token usage</CardTitle>
-              <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>includes seed demo activity</span>
+              <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>real agent: {agentTokens.toLocaleString()} tok • seed demo: {seedTokens.toLocaleString()} tok</span>
             </CardHeader>
             {tokens ? (
               <>
@@ -312,7 +353,7 @@ export default function Home() {
                     <div key={model} className="kv"><span className="k">{model}</span><span className="v mono">{v.total.toLocaleString()} tokens</span></div>
                   ))}
                 </div>
-                <div className="sub">New agent trades log 0 tokens (rule-based, no LLM) — the total above is mostly kept seed demo activity.</div>
+                <div className="sub">Real agent calls log 0 tokens (rule-based, no LLM) — {agentTokens.toLocaleString()} real agent tokens vs {seedTokens.toLocaleString()} seed demo tokens in the total above. Seed demo activity is labelled, not counted as agent work.</div>
               </>
             ) : "Loading…"}
           </Card>
@@ -358,8 +399,9 @@ export default function Home() {
 
           {/* 12. Footer */}
           <footer>
-            Trade Sprite — Fly.io Hacksgiving 2026 entry. Paper trading only, simulated prices, no real money,
-            no brokerage, no investment advice. Data: GET /api/portfolio, /api/trades, /api/activity, /api/prices,
+            Trade Sprite — Fly.io Hacksgiving 2026 entry. Paper trading only, no real money,
+            no brokerage, no investment advice. Prices: real Yahoo Finance data (BTC live,
+            US/Indian Friday 27 Nov 2026 close replay). Data: GET /api/portfolio, /api/trades, /api/activity, /api/prices,
             /api/tokens, /api/wallet, /api/wallet/verify • Agent writes: POST /api/trades, POST /api/activity,
             POST /api/wallet/entry (see README.md).
           </footer>
@@ -379,11 +421,13 @@ export default function Home() {
               )}
             </div>
             {chartPrice && (
-              chartPrice.symbol === "BTC-USD"
-                ? <Badge variant="accent">● LIVE — Bitcoin trades 24/7</Badge>
-                : chartPrice.currency === "INR"
-                  ? <Badge>SIMULATED — demo prices</Badge>
-                  : <Badge>FRIDAY-CLOSE REPLAY — US market closed Sun 29 Nov</Badge>
+              chartPrice.source === "live"
+                ? <Badge variant="accent">● LIVE — Bitcoin trades 24/7 (real Yahoo intraday)</Badge>
+                : chartPrice.source === "replay"
+                  ? <Badge>REAL YAHOO — {chartAsOf ?? "Fri 27 Nov 2026"} close (replay, market closed)</Badge>
+                  : chartPrice.stale
+                    ? <Badge>STALE — Yahoo unreachable, last good price</Badge>
+                    : <Badge>SIMULATED — demo prices</Badge>
             )}
           </div>
           <div className="picker" role="tablist" aria-label="Chart symbol">
@@ -404,8 +448,8 @@ export default function Home() {
               <span>Low <b className="mono">{fmtPrice(Math.min(...chartPrice.history), chartPrice.currency)}</b></span>
               <span>High <b className="mono">{fmtPrice(Math.max(...chartPrice.history), chartPrice.currency)}</b></span>
               <span>Prev close <b className="mono">{fmtPrice(chartPrice.prevClose, chartPrice.currency)}</b></span>
-              <span>{chartPrice.history.length} ticks • last tick is now, 1 min apart</span>
-              <span>Area chart — no OHLC data, so no fake candles. Data: GET /api/prices, no points invented.</span>
+              <span>{chartDataLabel}</span>
+              <span>{chartPrice.candles && chartPrice.candles.length >= 2 ? "Real Yahoo OHLC candles — no points invented." : "Area chart — real Yahoo closes. Data: GET /api/prices (Yahoo Finance), no points invented."}</span>
             </div>
           )}
         </div>

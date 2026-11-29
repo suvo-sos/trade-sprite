@@ -17,6 +17,18 @@ export interface Price {
   prevClose: number;
   /** Last ~20 simulated ticks, native currency, for the sparkline. */
   history: number[];
+  /** Real unix timestamps for `history` (from Yahoo) — absent on seed rows. */
+  historyTimes?: number[];
+  /** Real OHLC candles (from Yahoo) — absent on seed rows. */
+  candles?: { time: number; open: number; high: number; low: number; close: number }[];
+  /** "live" = BTC intraday; "replay" = real Friday-close; "simulated" = seed fallback. */
+  source?: "live" | "replay" | "simulated";
+  /** "intraday-5m" for BTC, "daily" for equities. */
+  historyKind?: "intraday-5m" | "daily";
+  /** ISO time of the last real candle. */
+  asOf?: string;
+  /** True when Yahoo failed and this row is the last good value. */
+  stale?: boolean;
 }
 
 export interface Trade {
@@ -356,8 +368,14 @@ export function computePortfolio(db: Db): Portfolio {
 }
 
 // ---------------------------------------------------------------------------
-// Live simulation: tick prices (max once per 2.5s) and add a paper trade
-// every ~75s so the dashboard feels live with no agent running yet.
+// Live simulation: add a paper trade every ~75s so the dashboard feels
+// live with no agent running yet.
+//
+// NOTE (29 Nov 2026): prices are NO LONGER random-walked here — they come
+// from real Yahoo Finance data via /api/prices (lib/yahoo.ts). Random
+// drift invented prices, so the tick block was removed. The sim-trader
+// below still mints trades (kill/keep decision still open with the user),
+// but it now trades at the REAL Yahoo price, not a drifted one.
 // ---------------------------------------------------------------------------
 const SIM_REASONS_BUY = [
   "1.8% dip — mean-reversion buy",
@@ -374,17 +392,6 @@ const SIM_REASONS_SELL = [
 export function ensureLive(db: Db): Db {
   const now = Date.now();
   let changed = false;
-
-  if (now - new Date(db.lastTickAt).getTime() > 2500) {
-    for (const p of db.prices) {
-      const drift = (Math.random() - 0.48) * 0.003; // slight upward bias, ±0.3%
-      p.price = +(p.price * (1 + drift)).toFixed(2);
-      p.history.push(p.price);
-      if (p.history.length > 20) p.history.shift();
-    }
-    db.lastTickAt = new Date(now).toISOString();
-    changed = true;
-  }
 
   if (now - new Date(db.lastSimTradeAt).getTime() > 75000) {
     const portfolio = computePortfolio(db);
@@ -416,7 +423,7 @@ export function ensureLive(db: Db): Db {
           totalTokens: 415,
           latencyMs: 180 + Math.floor(Math.random() * 200),
           status: "ok",
-          summary: `Fetched simulated quote for ${p.symbol}`,
+          summary: `Fetched quote for ${p.symbol} @ ${p.currency === "INR" ? "₹" : "$"}${p.price} (real Yahoo price)`,
         },
         {
           id: `a${Date.now()}a`,
