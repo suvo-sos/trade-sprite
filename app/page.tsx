@@ -21,18 +21,6 @@ const fmtPrice = (n: number, cur: string) => (cur === "INR" ? "₹" : "$") + n.t
 const fmtTime = (iso: string) => new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 const pct = (n: number) => (n >= 0 ? "+" : "") + n.toFixed(2) + "%";
 
-function Sparkline({ data }: { data: number[] }) {
-  if (!data || data.length < 2) return null;
-  const min = Math.min(...data), max = Math.max(...data);
-  const range = max - min || 1;
-  const pts = data.map((v, i) => `${(i / (data.length - 1)) * 100},${34 - ((v - min) / range) * 30}`).join(" ");
-  return (
-    <svg width="90" height="28" viewBox="0 0 100 36" preserveAspectRatio="none" aria-hidden="true">
-      <polyline points={pts} fill="none" stroke="var(--accent)" strokeWidth="2" />
-    </svg>
-  );
-}
-
 const CHART_SYMBOLS = ["BTC-USD", "AAPL", "NVDA", "TSLA", "ANT", "GLD", "MSFT", "RELIANCE.NS", "TCS.NS"];
 
 export default function Home() {
@@ -217,29 +205,6 @@ export default function Home() {
             <button role="tab" aria-selected={tab === "trades"} className={`tab-btn ${tab === "trades" ? "active" : ""}`} onClick={() => setTab("trades")}>Trades</button>
           </div>
           {error ? <div className="sub" style={{ color: "var(--destructive)" }}>API error: {error}</div> : ""}
-
-          {/* Watchlist — always visible, drives the chart */}
-          <Card>
-            <CardHeader>
-              <CardTitle>Watchlist</CardTitle>
-              <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>Tap a row to chart it</span>
-            </CardHeader>
-            <div>
-              {prices.map((p) => (
-                <div className={`watch-row ${chartSymbol === p.symbol ? "selected" : ""}`} key={p.symbol}
-                  role="button" tabIndex={0}
-                  onClick={() => setChartSymbol(p.symbol)}
-                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") setChartSymbol(p.symbol); }}
-                  title={`Show ${p.symbol} on the chart`}>
-                  <div><div className="sym">{p.symbol}{chartSymbol === p.symbol ? <span className="dot-sel"> ●</span> : ""}</div><div className="nm">{p.name} • {p.currency}</div></div>
-                  <div className="px mono">{fmtPrice(p.price, p.currency)}</div>
-                  <div className={`chg ${p.changePct >= 0 ? "pos" : "neg"}`}>{pct(p.changePct)}</div>
-                  <div className="watch-spark"><Sparkline data={p.history} /></div>
-                </div>
-              ))}
-              {prices.length === 0 && <div className="sub">Loading prices…</div>}
-            </div>
-          </Card>
 
           {tab === "agent" && (<>
             {/* Agent status — real, never faked LIVE */}
