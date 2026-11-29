@@ -139,11 +139,83 @@ const dashboardFlag = dashboardIdx >= 0 ? args[dashboardIdx + 1] : undefined;
 const DASHBOARD_URL = (dashboardFlag || process.env.DASHBOARD_URL || "http://localhost:3000").replace(/\/$/, "");
 const INTERVAL_MS = Number(intervalFlag || process.env.AGENT_INTERVAL_MS || 60000);
 
+// ---------------------------------------------------------------------------
+// Agent work directory — the agent's own filing cabinet on disk (inside the
+// Sprite, never committed: agent/work/ is gitignored). Everything the agent
+// learns and decides lands here so a restart, a demo, or a judge can see
+// the whole trail, not just the dashboard:
+//   work/cycles.jsonl     one JSON line per cycle (quotes, ranking, decision)
+//   work/decisions.jsonl  one JSON line per trade decision (with news cited)
+//   work/state.json       last cycle summary (always current)
+//   work/news/<SYM>.json  cached Firecrawl headlines per symbol (30 min)
+// ---------------------------------------------------------------------------
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const WORK_DIR = process.env.AGENT_WORK_DIR || path.join(__dirname, "work");
+function ensureWorkDir() {
+  try {
+    fs.mkdirSync(path.join(WORK_DIR, "news"), { recursive: true });
+  } catch { /* journaling is best-effort; a cycle never fails over it */ }
+}
+function journal(file, record) {
+  try {
+    fs.appendFileSync(path.join(WORK_DIR, file), JSON.stringify(record) + "\n");
+  } catch { /* best-effort */ }
+}
+function saveState(state) {
+  try {
+    fs.writeFileSync(path.join(WORK_DIR, "state.json"), JSON.stringify(state, null, 2));
+  } catch { /* best-effort */ }
+}
+
+// ---------------------------------------------------------------------------
+// Firecrawl news — the agent's eyes on the market. One search per symbol
+// (company name + ticker), top 3 headlines, cached 30 min per symbol on
+// disk + in memory so a 60s cycle does not burn 5 searches a minute.
+// News is ADVISORY: it goes into the cycle log, the Agent chat, and the
+// LLM's prompt — the rule (SELL >=3% / BUY dip >=2%) still makes the
+// trade decision. No key = no news, rule-only, no crash.
+// ---------------------------------------------------------------------------
+const FIRECRAWL_API_KEY = process.env.FIRECRAWL_API_KEY || "";
+const NEWS_CACHE_TTL_MS = 30 * 60 * 1000;
+const newsCache = new Map();
+async function getNews(def) {
+  if (!FIRECRAWL_API_KEY) return { items: [], fresh: false, disabled: true };
+  const cached = newsCache.get(def.symbol);
+  if (cached && Date.now() - cached.at < NEWS_CACHE_TTL_MS) {
+    return { items: cached.items, fresh: false };
+  }
+  try {
+    const { data } = await fetchJson("https://api.firecrawl.dev/v2/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${FIRECRAWL_API_KEY}` },
+      body: JSON.stringify({ query: `${def.name} ${def.symbol} stock news`, limit: 3, sources: [{ type: "news" }] }),
+    });
+    const items = (data?.data?.news || data?.news || []).slice(0, 3).map((n) => ({
+      title: n.title || "",
+      url: n.url || "",
+      date: n.date || "",
+      snippet: (n.snippet || "").replace(/\s+/g, " ").slice(0, 180),
+    }));
+    newsCache.set(def.symbol, { at: Date.now(), items });
+    try {
+      fs.writeFileSync(
+        path.join(WORK_DIR, "news", `${def.symbol}.json`),
+        JSON.stringify({ symbol: def.symbol, fetchedAt: new Date().toISOString(), items }, null, 2),
+      );
+    } catch { /* cache file is best-effort */ }
+    return { items, fresh: true };
+  } catch (err) {
+    log(`  news ${def.symbol}: Firecrawl failed (${err.message}) — continuing without fresh news`);
+    return { items: cached?.items || [], fresh: false };
+  }
+}
+
 if (args.includes("--help") || args.includes("-h")) {
   console.log("Usage: node agent/index.js [--once] [--dry-run] [--interval-ms N] [--dashboard URL]");
   console.log("Env: DASHBOARD_URL, AGENT_INTERVAL_MS, DRY_RUN, FINNHUB_API_KEY,");
   console.log("     BUY_DIP_PCT, SELL_GAIN_PCT");
   console.log("     OPENROUTER_API_KEY, OPENROUTER_MODEL");
+  console.log("     FIRECRAWL_API_KEY (news; off when unset), AGENT_WORK_DIR (default agent/work/)");
   console.log("     No per-trade cap: BUY uses ALL available cash; SELL sells the whole holding.");
   process.exit(0);
 }
@@ -309,6 +381,18 @@ async function getPortfolio() {
 }
 
 // ---------------------------------------------------------------------------
+// INNER API — GET /api/agent/state: one call for the whole book (portfolio
+// + wallet + per-holding performance + recent trades + prices). Preferred
+// over the separate /api/portfolio + /api/wallet calls; falls back to them
+// if the endpoint is missing (e.g. dashboard deploy lagging behind).
+// ---------------------------------------------------------------------------
+async function getAgentState() {
+  const { data } = await fetchJson(`${DASHBOARD_URL}/api/agent/state`);
+  if (!data?.portfolio || !data?.wallet) throw new Error("incomplete /api/agent/state response");
+  return data;
+}
+
+// ---------------------------------------------------------------------------
 // Virtual wallet book — the agent's cash is the wallet balance.
 // GET /api/wallet first; if the dashboard is unreachable, fall back to
 // reading data/wallet.json directly (agent runs from the repo folder).
@@ -388,7 +472,7 @@ async function postActivity({ tool, model, promptTokens, completionTokens, laten
 // Advisory only — the rule below still makes the trade decision.
 // Returns real usage or null.
 // ---------------------------------------------------------------------------
-async function llmAnalysis(quotes, holdings) {
+async function llmAnalysis(quotes, holdings, newsDigest = "") {
   const key = process.env.OPENROUTER_API_KEY;
   if (!key) return null;
   const model = process.env.OPENROUTER_MODEL || "openai/gpt-4o-mini";
@@ -397,6 +481,7 @@ async function llmAnalysis(quotes, holdings) {
       const h = holdings[q.symbol];
       return `${q.symbol}: $${q.price} (prev close $${q.prevClose}), holding ${h ? `${h.qty} @ avg $${h.avgPrice}` : "none"}`;
     });
+    const newsBlock = newsDigest ? `\nLatest headlines (Firecrawl news):\n${newsDigest}` : "";
     const { data } = await fetchJson("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
       headers: {
@@ -409,7 +494,7 @@ async function llmAnalysis(quotes, holdings) {
         model,
         messages: [
           { role: "system", content: "You are a paper-trading assistant. Reply in one short sentence per stock: BUY, SELL or HOLD and why. No real money is involved." },
-          { role: "user", content: `Quotes (TSLA, NVDA, ANT, GLD, AAPL — paper trading, Friday-close replay, US market closed):\n${lines.join("\n")}\nRule: score all 5, SELL first if a holding is up >=3% vs avg cost, else BUY the biggest dip >=2% vs prev close. At most 1 trade.` },
+          { role: "user", content: `Quotes (TSLA, NVDA, ANT, GLD, AAPL — paper trading, Friday-close replay, US market closed):\n${lines.join("\n")}${newsBlock}\nRule: score all 5, SELL first if a holding is up >=3% vs avg cost, else BUY the biggest dip >=2% vs prev close. At most 1 trade.` },
         ],
         max_tokens: 300,
       }),
@@ -527,24 +612,38 @@ function decide(quotes, portfolio) {
 
 async function runCycle(n) {
   log(`--- cycle ${n} ---`);
+  // INNER API first: one call for the whole book. Falls back to the
+  // separate /api/portfolio + /api/wallet calls if it is unavailable.
   let portfolio;
-  try {
-    portfolio = await getPortfolio();
-  } catch (err) {
-    log(`  ERROR: cannot reach dashboard ${DASHBOARD_URL} (${err.message}) — skipping cycle`);
-    return;
-  }
-  // The agent trades from the WALLET book ($1,000), not the old $100k
-  // portfolio book. If the wallet can't be read, do not trade at all.
   let wallet;
   try {
-    wallet = await getWalletCash();
+    const state = await getAgentState();
+    portfolio = state.portfolio;
+    wallet = { balance: state.wallet.balance, entries: state.wallet.entries, verified: state.wallet.verified };
   } catch (err) {
-    log(`  ERROR: ${err.message} — skipping cycle (will not trade on a guessed balance)`);
-    return;
+    log(`  inner API /api/agent/state failed (${err.message}) — falling back to /api/portfolio + /api/wallet`);
+    try {
+      portfolio = await getPortfolio();
+    } catch (err2) {
+      log(`  ERROR: cannot reach dashboard ${DASHBOARD_URL} (${err2.message}) — skipping cycle`);
+      return;
+    }
+    // The agent trades from the WALLET book ($1,000), not the old $100k
+    // portfolio book. If the wallet can't be read, do not trade at all.
+    try {
+      wallet = await getWalletCash();
+    } catch (err2) {
+      log(`  ERROR: ${err2.message} — skipping cycle (will not trade on a guessed balance)`);
+      return;
+    }
   }
   log(`  wallet: balance $${wallet.balance.toLocaleString("en-US", { minimumFractionDigits: 2 })} (${wallet.entries} ledger entries, verified=${wallet.verified}) — this is the trading cash`);
   log(`  portfolio (real book): cash $${portfolio.cash}, invested $${portfolio.investedUsd}, total $${portfolio.totalValue}, trades ${portfolio.tradeCount}`);
+  // Per-holding performance from the inner API (avg cost vs now, P&L $/%).
+  for (const h of portfolio.holdings || []) {
+    const pnlPct = typeof h.pnlPct === "number" ? h.pnlPct : (h.costUsd ? ((h.unrealisedUsd / h.costUsd) * 100) : 0);
+    log(`  holding ${h.symbol}: ${h.qty} @ avg $${h.avgPrice}, now $${h.currentPrice}, P&L ${pnlPct >= 0 ? "+" : ""}${pnlPct.toFixed(2)}% ($${h.unrealisedUsd})`);
+  }
   portfolio = { ...portfolio, cash: wallet.balance };
 
   const quotes = [];
@@ -582,12 +681,53 @@ async function runCycle(n) {
     return;
   }
 
+  // NEWS (Firecrawl) — one search per symbol, cached 30 min, fetched
+  // SEQUENTIALLY with a 1s gap: the key's plan allows ~10 req/min and a
+  // parallel burst of 5 plus any retry can trip it (HTTP 429). Advisory
+  // only: headlines go into the log, the Agent chat, and the LLM prompt.
+  // The rule still decides the trade.
+  const newsBySymbol = {};
+  let freshNews = false;
+  const newsResults = [];
+  for (const s of SYMBOLS) {
+    newsResults.push(await getNews(s));
+    await sleep(1000);
+  }
+  const newsDigestLines = [];
+  for (let i = 0; i < SYMBOLS.length; i++) {
+    const s = SYMBOLS[i];
+    const r = newsResults[i];
+    newsBySymbol[s.symbol] = r.items;
+    if (r.fresh) freshNews = true;
+    const top = r.items[0];
+    if (top) {
+      log(`  news ${s.symbol}: ${top.title}${top.date ? ` (${top.date})` : ""}`);
+      newsDigestLines.push(`${s.symbol}: ${top.title}`);
+    } else if (r.disabled) {
+      log(`  news ${s.symbol}: Firecrawl key not set — no news this cycle`);
+    } else {
+      log(`  news ${s.symbol}: no fresh headlines`);
+    }
+  }
+  const newsDigest = newsDigestLines.join("\n");
+  if (freshNews) {
+    await postActivity({
+      tool: "get_news",
+      model: RULE_MODEL,
+      promptTokens: 0,
+      completionTokens: 0,
+      latencyMs: 0,
+      status: "ok",
+      summary: `News refresh (Firecrawl): ${newsDigestLines.join(" | ") || "no headlines"}`,
+    });
+  }
+
   const holdings = {};
   for (const h of portfolio.holdings || []) holdings[h.symbol] = h;
   const decision = decide(quotes, portfolio);
 
   // Optional LLM analysis (advisory; decision stays with the rule).
-  const llm = await llmAnalysis(quotes, holdings);
+  const llm = await llmAnalysis(quotes, holdings, newsDigest);
   await postActivity({
     tool: "analyze_stock",
     model: llm ? llm.model : RULE_MODEL,
@@ -596,8 +736,30 @@ async function runCycle(n) {
     latencyMs: 0,
     status: "ok",
     summary: llm
-      ? `Analysed ${quotes.map((q) => q.symbol).join(", ")}: ${decision.detail}. LLM: ${llm.text}`
-      : `Analysed ${quotes.map((q) => q.symbol).join(", ")} (rule-based, no LLM): ${decision.detail}`,
+      ? `Analysed ${quotes.map((q) => q.symbol).join(", ")}: ${decision.detail}. LLM: ${llm.text}${newsDigest ? ` News: ${newsDigestLines.join(" | ")}` : ""}`
+      : `Analysed ${quotes.map((q) => q.symbol).join(", ")} (rule-based, no LLM): ${decision.detail}${newsDigest ? ` News: ${newsDigestLines.join(" | ")}` : ""}`,
+  });
+
+  // Journal the cycle to the work directory (quotes, ranking, decision,
+  // news) and refresh state.json — the agent's own paper trail on disk.
+  journal("cycles.jsonl", {
+    cycle: n,
+    time: ts(),
+    walletBalance: wallet.balance,
+    portfolioTotal: portfolio.totalValue,
+    quotes: quotes.map((q) => ({ symbol: q.symbol, price: q.price, prevClose: q.prevClose, source: q.source })),
+    holdings: (portfolio.holdings || []).map((h) => ({ symbol: h.symbol, qty: h.qty, avgPrice: h.avgPrice, currentPrice: h.currentPrice, unrealisedUsd: h.unrealisedUsd })),
+    decision: decision.detail,
+    news: newsBySymbol,
+  });
+  saveState({
+    lastCycle: n,
+    lastCycleAt: ts(),
+    lastDecision: decision.detail,
+    walletBalance: wallet.balance,
+    portfolioTotal: portfolio.totalValue,
+    holdings: portfolio.holdings || [],
+    news: newsBySymbol,
   });
 
   if (decision.noTrade) {
@@ -634,14 +796,24 @@ async function runCycle(n) {
   } else {
     log(`  WARNING: trade posted but the server returned no wallet entry — check the wallet ledger`);
   }
+  journal("decisions.jsonl", {
+    cycle: n,
+    time: ts(),
+    trade: { id: trade.id, symbol: trade.symbol, side: trade.side, qty: trade.qty, price: trade.price, totalUsd: trade.totalUsd },
+    reason: decision.reason,
+    newsCited: (newsBySymbol[trade.symbol] || []).map((x) => x.title),
+    walletAfter: walletEntry ? walletEntry.balanceAfter : null,
+  });
 }
 
 // ---------------------------------------------------------------------------
 
 async function main() {
+  ensureWorkDir();
   log(`Trade Sprite agent starting — dashboard ${DASHBOARD_URL}, interval ${INTERVAL_MS}ms, dry-run=${DRY_RUN}, once=${ONCE}`);
   log(`Symbols (PICK-ONE): ${SYMBOLS.map((s) => s.symbol).join(", ")} — score all 5 each cycle, trade at most 1 | SELL gain >= ${SELL_GAIN_PCT}% (priority, ALL-OUT) | BUY dip >= ${BUY_DIP_PCT}% (biggest dip, ALL-IN full WALLET cash) | no per-trade cap | cash = wallet balance ($1,000 start)`);
   log(`Price source: ${process.env.FINNHUB_API_KEY ? "Finnhub (key set)" : "Yahoo Finance (no key)"} | LLM analysis: ${process.env.OPENROUTER_API_KEY ? "OpenRouter (key set)" : "OFF — rule-based, 0 tokens"}`);
+  log(`News: ${FIRECRAWL_API_KEY ? "Firecrawl (key set, 30-min cache per symbol)" : "OFF — no FIRECRAWL_API_KEY"} | Work dir: ${WORK_DIR} (cycles.jsonl, decisions.jsonl, state.json, news/) | Inner API: GET /api/agent/state`);
   let n = 0;
   for (;;) {
     n += 1;

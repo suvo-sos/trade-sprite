@@ -3,3 +3,5 @@ node_modules/
 out/
 .DS_Store
 *.log
+# Agent work directory — runtime journal/news cache, never committed.
+agent/work/
