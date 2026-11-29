@@ -100,6 +100,9 @@ export default function Home() {
 
   const promptShare = tokens && tokens.totalTokens ? (tokens.totalPrompt / tokens.totalTokens) * 100 : 0;
   const latestTrade = trades[trades.length - 1];
+  // Full trade list, latest first (the old "Recent trades" block is gone —
+  // this list replaces it, so no trade appears twice).
+  const tradesDesc = trades.slice().reverse();
 
   // Sidebar derivations — all from the same fetched API data, nothing invented.
   const UNIVERSE = ["TSLA", "NVDA", "ANT", "GLD", "AAPL"];
@@ -116,7 +119,6 @@ export default function Home() {
   const agentPickKind = sellPick ? "SELL" : buyPick ? "BUY" : null;
   const lastCycleMs = Math.max(0, ...[...activity.map((a) => new Date(a.time).getTime()), ...trades.map((t) => new Date(t.time).getTime())].filter((n) => !Number.isNaN(n)));
   const lastCycle = lastCycleMs ? fmtTime(new Date(lastCycleMs).toISOString()) : null;
-  const recentTrades = trades.slice(-5).reverse();
 
   return (
     <>
@@ -136,9 +138,21 @@ export default function Home() {
         </div>
       </header>
 
-      {/* Top row — agent sidebar (40%) + chart (60%), same height */}
+      {/* Two columns only: sidebar (40%, all content) + chart (60%, sticky) */}
       <section className="top-row" id="chart">
-        <aside className="agent-sidebar" aria-label="Agent stats">
+        <aside className="agent-sidebar" aria-label="Agent stats and all dashboard content">
+          {/* 1. Intro note */}
+          <Card className="card-flat">
+            <div className="intro" style={{ margin: 0 }}>
+              A paper-trading stock agent that lives on a Fly Sprite. It watches Bitcoin + US stocks, decides on
+              prices, and places <b>demo trades only</b>. Bitcoin is <b>live (24/7)</b>; US stock prices here are
+              <b> Friday-close replay</b> (US market closed Sun 29 Nov 2026) — not live market data, and nothing
+              here is investment advice.
+              {error ? <span style={{ color: "var(--destructive)" }}> API error: {error}</span> : ""}
+            </div>
+          </Card>
+
+          {/* 2. Agent */}
           <Card>
             <CardHeader>
               <CardTitle>Agent — live</CardTitle>
@@ -155,6 +169,7 @@ export default function Home() {
             </div>
           </Card>
 
+          {/* 3. Wallet */}
           <Card>
             <CardHeader>
               <CardTitle>Wallet — $1,000 agent book</CardTitle>
@@ -170,6 +185,7 @@ export default function Home() {
             <div className="sub">Enforced server-side — a buy over the balance is blocked (402). Hash-chained, append-only.</div>
           </Card>
 
+          {/* 4. Portfolio */}
           <Card>
             <CardHeader>
               <CardTitle>Portfolio — $100k seed book</CardTitle>
@@ -186,6 +202,7 @@ export default function Home() {
             <div className="sub">Seed demo book — separate from the wallet. Realised {portfolio ? usd(portfolio.realisedUsd) : "…"} • Unrealised {portfolio ? usd(portfolio.unrealisedUsd) : "…"}</div>
           </Card>
 
+          {/* 5. Universe */}
           <Card>
             <CardHeader>
               <CardTitle>Universe — what the agent trades</CardTitle>
@@ -210,32 +227,142 @@ export default function Home() {
             <div className="sub">{agentPick ? `Agent pick: ${agentPickKind} ${agentPick} — best of the 5 this cycle.` : "No symbol meets the 2% dip / 3% gain rule right now."}</div>
           </Card>
 
+          {/* 6. Watchlist — compact rows, tap to chart */}
           <Card>
             <CardHeader>
-              <CardTitle>Recent trades</CardTitle>
-              <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>latest first</span>
+              <CardTitle>Watchlist</CardTitle>
+              <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>Tap a row to chart it</span>
             </CardHeader>
-            {recentTrades.length === 0 ? <div className="sub">No trades logged yet.</div> : recentTrades.map((t) => (
-              <div key={t.id} className="kv">
-                <span className="k"><span className={`pill ${t.side === "BUY" ? "pill-buy" : "pill-sell"}`}>{t.side}</span> <b>{t.symbol}</b> {t.qty} @ <span className="mono">{fmtPrice(t.price, t.currency)}</span></span>
-                <span className="v mono">{fmtTime(t.time)}</span>
-              </div>
-            ))}
+            <div>
+              {prices.map((p) => (
+                <div className={`watch-row ${chartSymbol === p.symbol ? "selected" : ""}`} key={p.symbol}
+                  role="button" tabIndex={0}
+                  onClick={() => setChartSymbol(p.symbol)}
+                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") setChartSymbol(p.symbol); }}
+                  title={`Show ${p.symbol} on the chart`}>
+                  <div><div className="sym">{p.symbol}{chartSymbol === p.symbol ? <span className="dot-sel"> ●</span> : ""}</div><div className="nm">{p.name} • {p.currency}</div></div>
+                  <div className="px mono">{fmtPrice(p.price, p.currency)}</div>
+                  <div className={`chg ${p.changePct >= 0 ? "pos" : "neg"}`}>{pct(p.changePct)}</div>
+                  <div className="watch-spark"><Sparkline data={p.history} /></div>
+                </div>
+              ))}
+              {prices.length === 0 && <div className="sub">Loading prices…</div>}
+            </div>
           </Card>
 
+          {/* 7. Trades — compact rows, latest first, every field kept */}
+          <Card>
+            <CardHeader>
+              <CardTitle>Trades — what it bought, at what price, when</CardTitle>
+              <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>{trades.length} trades</span>
+            </CardHeader>
+            {latestTrade && <div className="sub" style={{ marginTop: 0 }}>Latest: {latestTrade.side} {latestTrade.qty} {latestTrade.symbol} @ {fmtPrice(latestTrade.price, latestTrade.currency)} • {fmtTime(latestTrade.time)}</div>}
+            <div style={{ marginTop: 8 }}>
+              {tradesDesc.map((t, i) => (
+                <div key={t.id} className={`trade-row ${i === 0 ? "latest-trade" : ""}`}>
+                  <div className="trade-line1">
+                    <span><span className={`pill ${t.side === "BUY" ? "pill-buy" : "pill-sell"}`}>{t.side}</span> <b>{t.symbol}</b> <span className="mono">{t.qty} @ {fmtPrice(t.price, t.currency)}</span>{i === 0 ? " ★ latest" : ""}</span>
+                    <span className="mono trade-total">{usd(t.totalUsd)}</span>
+                  </div>
+                  <div className="trade-line2 mono">{fmtTime(t.time)} • <span className="pill pill-muted">{t.status}</span> • {t.tool}</div>
+                  <div className="trade-reason">{t.reason}</div>
+                </div>
+              ))}
+              {trades.length === 0 && <div className="sub">No trades logged yet.</div>}
+            </div>
+          </Card>
+
+          {/* 8. Holdings — compact rows */}
+          <Card>
+            <CardHeader>
+              <CardTitle>Holdings / Positions</CardTitle>
+              <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>{(portfolio?.holdings ?? []).length} positions</span>
+            </CardHeader>
+            <div>
+              {(portfolio?.holdings ?? []).map((h) => (
+                <div key={h.symbol} className="trade-row">
+                  <div className="trade-line1">
+                    <span><b>{h.symbol}</b> <span className="mono">{h.qty} × {fmtPrice(h.avgPrice, h.currency)}</span></span>
+                    <span className="mono trade-total">{usd(h.marketValueUsd)}</span>
+                  </div>
+                  <div className="trade-line2 mono">Current {fmtPrice(h.currentPrice, h.currency)} • Unrealised <span className={h.unrealisedUsd >= 0 ? "pos" : "neg"}>{h.unrealisedUsd >= 0 ? "+" : ""}{usd(h.unrealisedUsd)}</span></div>
+                </div>
+              ))}
+              {(!portfolio || portfolio.holdings.length === 0) && <div className="sub">No open positions yet.</div>}
+            </div>
+          </Card>
+
+          {/* 9. Token usage — full detail, once only */}
           <Card>
             <CardHeader>
               <CardTitle>Token usage</CardTitle>
               <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>includes seed demo activity</span>
             </CardHeader>
-            <div className="big mono" style={{ fontSize: 26 }}>{tokens ? tokens.totalTokens.toLocaleString() : "…"} <span style={{ fontSize: 14, color: "var(--foreground-muted)", fontWeight: 400 }}>tokens</span></div>
-            <div style={{ marginTop: 8 }}>
-              <div className="kv"><span className="k">Tool calls</span><span className="v mono">{tokens ? tokens.calls : "…"}</span></div>
-              <div className="kv"><span className="k">Trades</span><span className="v mono">{tokens ? tokens.trades : "…"}</span></div>
-              <div className="kv"><span className="k">Est. cost</span><span className="v mono">{tokens ? usd(tokens.estimatedCostUsd) : "…"}</span></div>
-            </div>
-            <div className="sub">New agent trades log 0 tokens (rule-based, no LLM) — the total above is mostly kept seed demo activity.</div>
+            {tokens ? (
+              <>
+                <div className="big mono" style={{ fontSize: 26 }}>{tokens.totalTokens.toLocaleString()} <span style={{ fontSize: 14, color: "var(--foreground-muted)", fontWeight: 400 }}>tokens</span></div>
+                <div className="sub">{tokens.totalPrompt.toLocaleString()} prompt • {tokens.totalCompletion.toLocaleString()} completion • {tokens.calls} tool calls • {tokens.trades} trades • ~{tokens.tokensPerTrade.toLocaleString()} / trade</div>
+                <div className="bar"><div style={{ width: `${promptShare}%` }} /></div>
+                <div className="sub">Prompt {promptShare.toFixed(0)}% / Completion {(100 - promptShare).toFixed(0)}% • Est. cost {usd(tokens.estimatedCostUsd)}</div>
+                <div style={{ marginTop: 12 }}>
+                  {Object.entries(tokens.byTool).sort((a, b) => b[1].total - a[1].total).map(([tool, v]) => (
+                    <div key={tool} className="kv"><span className="k">{tool} ×{v.calls}</span><span className="v mono">{v.total.toLocaleString()} tokens</span></div>
+                  ))}
+                  {Object.entries(tokens.byModel).map(([model, v]) => (
+                    <div key={model} className="kv"><span className="k">{model}</span><span className="v mono">{v.total.toLocaleString()} tokens</span></div>
+                  ))}
+                </div>
+                <div className="sub">New agent trades log 0 tokens (rule-based, no LLM) — the total above is mostly kept seed demo activity.</div>
+              </>
+            ) : "Loading…"}
           </Card>
+
+          {/* 10. Wallet ledger — collapsed */}
+          <details className="panel">
+            <summary><span>Wallet ledger — every in / out, hash-chained</span><span className="chev">{wallet ? `${wallet.entries.length} entries` : ""} ▾</span></summary>
+            <div className="panel-body" style={{ padding: 0 }}>
+              <div>
+                {(wallet?.entries ?? []).slice().reverse().map((e) => (
+                  <div key={e.id} className="trade-row">
+                    <div className="trade-line1">
+                      <span><span className={`pill ${e.type === "CREDIT" ? "pill-buy" : "pill-sell"}`}>{e.type}</span> <b>{e.symbol ?? "—"}</b> <span className="mono">#{e.seq}</span></span>
+                      <span className={`mono trade-total ${e.type === "CREDIT" ? "pos" : "neg"}`}>{e.type === "CREDIT" ? "+" : "−"}{usd(e.amount)}</span>
+                    </div>
+                    <div className="trade-line2 mono">{fmtTime(e.time)} • Balance {usd(e.balanceAfter)} • {e.tradeId ?? "no trade"}</div>
+                    <div className="trade-reason mono">hash {e.hash.slice(0, 12)}…</div>
+                  </div>
+                ))}
+                {!wallet && <div className="sub" style={{ padding: 16 }}>Loading wallet…</div>}
+              </div>
+            </div>
+          </details>
+
+          {/* 11. Agent activity — collapsed */}
+          <details className="panel">
+            <summary><span>Agent activity — every tool call, with tokens</span><span className="chev">{activity.length} entries ▾</span></summary>
+            <div className="panel-body" style={{ padding: 0 }}>
+              <div style={{ maxHeight: 420, overflowY: "auto" }}>
+                {activity.slice(0, 60).map((a) => (
+                  <div key={a.id} className="trade-row">
+                    <div className="trade-line1">
+                      <span><b>{a.tool}</b> <span style={{ color: "var(--foreground-muted)" }}>{a.model}</span></span>
+                      <span className="mono trade-total"><b>{a.totalTokens.toLocaleString()}</b> tok</span>
+                    </div>
+                    <div className="trade-line2 mono">{fmtTime(a.time)} • {a.promptTokens.toLocaleString()} prompt • {a.completionTokens.toLocaleString()} completion • {a.latencyMs} ms • <span className={`pill ${a.status === "ok" ? "pill-buy" : "pill-sell"}`}>{a.status}</span></div>
+                    <div className="trade-reason">{a.summary}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </details>
+
+          {/* 12. Footer */}
+          <footer>
+            Trade Sprite — Fly.io Hacksgiving 2026 entry. Paper trading only, simulated prices, no real money,
+            no brokerage, no investment advice. Data: GET /api/portfolio, /api/trades, /api/activity, /api/prices,
+            /api/tokens, /api/wallet, /api/wallet/verify • Agent writes: POST /api/trades, POST /api/activity,
+            POST /api/wallet/entry (see README.md).
+          </footer>
         </aside>
 
         <div className="chart-col">
@@ -283,186 +410,6 @@ export default function Home() {
           )}
         </div>
       </section>
-
-
-      <main className="wrap">
-        <p className="intro">
-          A paper-trading stock agent that lives on a Fly Sprite. It watches Bitcoin + US stocks, decides on
-          prices, and places <b>demo trades only</b>. Bitcoin is <b>live (24/7)</b>; US stock prices here are
-          <b> Friday-close replay</b> (US market closed Sun 29 Nov 2026) — not live market data, and nothing
-          here is investment advice.
-          {error ? <span style={{ color: "var(--destructive)" }}> API error: {error}</span> : ""}
-        </p>
-
-        {/* Watchlist — tap a row to chart it (scrolls to the chart on top) */}
-        <section className="section">
-          <Card>
-            <CardHeader>
-              <CardTitle>Watchlist</CardTitle>
-              <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>Tap a row to chart it</span>
-            </CardHeader>
-            <div className="watch-grid">
-              {prices.map((p) => (
-                <div className={`watch-row ${chartSymbol === p.symbol ? "selected" : ""}`} key={p.symbol}
-                  role="button" tabIndex={0}
-                  onClick={() => { setChartSymbol(p.symbol); document.getElementById("chart")?.scrollIntoView({ behavior: "smooth" }); }}
-                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") setChartSymbol(p.symbol); }}
-                  title={`Show ${p.symbol} on the chart`}>
-                  <div><div className="sym">{p.symbol}{chartSymbol === p.symbol ? <span className="dot-sel"> ●</span> : ""}</div><div className="nm">{p.name} • {p.currency}</div></div>
-                  <div className="px mono">{fmtPrice(p.price, p.currency)}</div>
-                  <div className={`chg ${p.changePct >= 0 ? "pos" : "neg"}`}>{pct(p.changePct)}</div>
-                  <div className="watch-spark"><Sparkline data={p.history} /></div>
-                </div>
-              ))}
-              {prices.length === 0 && <div className="sub">Loading prices…</div>}
-            </div>
-          </Card>
-        </section>
-
-        {/* Trades */}
-        <section className="section">
-          <div className="section-head">
-            <h2>Trades — what it bought, at what price, when</h2>
-            {latestTrade && <span className="hint">Latest: {latestTrade.side} {latestTrade.qty} {latestTrade.symbol} @ {fmtPrice(latestTrade.price, latestTrade.currency)} • {fmtTime(latestTrade.time)}</span>}
-          </div>
-          <Card style={{ padding: 0 }}>
-            <div className="table-wrap">
-              <table>
-                <thead><tr><th>Time (IST)</th><th>Symbol</th><th>Side</th><th className="num">Qty</th><th className="num">Price</th><th className="num">Total</th><th>Reason</th><th>Status</th><th>Tool</th></tr></thead>
-                <tbody>
-                  {trades.map((t, i) => (
-                    <tr key={t.id} className={i === trades.length - 1 ? "latest-trade" : ""}>
-                      <td className="mono">{fmtTime(t.time)}{i === trades.length - 1 ? " ★ latest" : ""}</td>
-                      <td><b>{t.symbol}</b></td>
-                      <td><span className={`pill ${t.side === "BUY" ? "pill-buy" : "pill-sell"}`}>{t.side}</span></td>
-                      <td className="num mono">{t.qty}</td>
-                      <td className="num mono">{fmtPrice(t.price, t.currency)}</td>
-                      <td className="num mono">{usd(t.totalUsd)}</td>
-                      <td style={{ whiteSpace: "normal", minWidth: 180 }}>{t.reason}</td>
-                      <td><span className="pill pill-muted">{t.status}</span></td>
-                      <td>{t.tool}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </Card>
-        </section>
-
-        {/* Holdings + tokens */}
-        <section className="section">
-          <div className="two">
-            <div>
-              <div className="section-head"><h2>Holdings / Positions</h2></div>
-              <Card style={{ padding: 0 }}>
-                <div className="table-wrap">
-                  <table>
-                    <thead><tr><th>Symbol</th><th className="num">Qty</th><th className="num">Avg Price</th><th className="num">Current</th><th className="num">Market Value</th><th className="num">Unrealised P&amp;L</th></tr></thead>
-                    <tbody>
-                      {(portfolio?.holdings ?? []).map((h) => (
-                        <tr key={h.symbol}>
-                          <td><b>{h.symbol}</b></td>
-                          <td className="num mono">{h.qty}</td>
-                          <td className="num mono">{fmtPrice(h.avgPrice, h.currency)}</td>
-                          <td className="num mono">{fmtPrice(h.currentPrice, h.currency)}</td>
-                          <td className="num mono">{usd(h.marketValueUsd)}</td>
-                          <td className={`num mono ${h.unrealisedUsd >= 0 ? "pos" : "neg"}`}>{h.unrealisedUsd >= 0 ? "+" : ""}{usd(h.unrealisedUsd)}</td>
-                        </tr>
-                      ))}
-                      {(!portfolio || portfolio.holdings.length === 0) && <tr><td colSpan={6}>No open positions yet.</td></tr>}
-                    </tbody>
-                  </table>
-                </div>
-              </Card>
-            </div>
-            <div>
-              <div className="section-head"><h2>Token usage</h2></div>
-              <Card>
-                {tokens ? (
-                  <>
-                    <div className="big mono" style={{ fontSize: 26 }}>{tokens.totalTokens.toLocaleString()} <span style={{ fontSize: 14, color: "var(--foreground-muted)", fontWeight: 400 }}>tokens</span></div>
-                    <div className="sub">{tokens.totalPrompt.toLocaleString()} prompt • {tokens.totalCompletion.toLocaleString()} completion • {tokens.calls} tool calls • {tokens.trades} trades • ~{tokens.tokensPerTrade.toLocaleString()} / trade</div>
-                    <div className="bar"><div style={{ width: `${promptShare}%` }} /></div>
-                    <div className="sub">Prompt {promptShare.toFixed(0)}% / Completion {(100 - promptShare).toFixed(0)}% • Est. cost {usd(tokens.estimatedCostUsd)}</div>
-                    <div style={{ marginTop: 12 }}>
-                      {Object.entries(tokens.byTool).sort((a, b) => b[1].total - a[1].total).map(([tool, v]) => (
-                        <div key={tool} className="kv"><span className="k">{tool} ×{v.calls}</span><span className="v mono">{v.total.toLocaleString()} tokens</span></div>
-                      ))}
-                      {Object.entries(tokens.byModel).map(([model, v]) => (
-                        <div key={model} className="kv"><span className="k">{model}</span><span className="v mono">{v.total.toLocaleString()} tokens</span></div>
-                      ))}
-                    </div>
-                  </>
-                ) : "Loading…"}
-              </Card>
-            </div>
-          </div>
-        </section>
-
-        {/* Wallet ledger + activity — collapsed so they don't dominate */}
-        <section className="section">
-          <details className="panel">
-            <summary><span>Wallet ledger — every in / out, hash-chained</span><span className="chev">{wallet ? `${wallet.entries.length} entries` : ""} ▾</span></summary>
-            <div className="panel-body" style={{ padding: 0 }}>
-              <div className="table-wrap">
-                <table>
-                  <thead><tr><th>Seq</th><th>Time (IST)</th><th>Type</th><th>Symbol</th><th className="num">Amount</th><th className="num">Balance After</th><th>Trade</th><th>Hash</th></tr></thead>
-                  <tbody>
-                    {(wallet?.entries ?? []).slice().reverse().map((e) => (
-                      <tr key={e.id}>
-                        <td className="mono">{e.seq}</td>
-                        <td className="mono">{fmtTime(e.time)}</td>
-                        <td><span className={`pill ${e.type === "CREDIT" ? "pill-buy" : "pill-sell"}`}>{e.type}</span></td>
-                        <td><b>{e.symbol ?? "—"}</b></td>
-                        <td className={`num mono ${e.type === "CREDIT" ? "pos" : "neg"}`}>{e.type === "CREDIT" ? "+" : "−"}{usd(e.amount)}</td>
-                        <td className="num mono">{usd(e.balanceAfter)}</td>
-                        <td className="mono">{e.tradeId ?? "—"}</td>
-                        <td className="mono">{e.hash.slice(0, 12)}…</td>
-                      </tr>
-                    ))}
-                    {!wallet && <tr><td colSpan={8}>Loading wallet…</td></tr>}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </details>
-        </section>
-
-        <section className="section">
-          <details className="panel">
-            <summary><span>Agent activity — every tool call, with tokens</span><span className="chev">{activity.length} entries ▾</span></summary>
-            <div className="panel-body" style={{ padding: 0 }}>
-              <div className="table-wrap" style={{ maxHeight: 420, overflowY: "auto" }}>
-                <table>
-                  <thead><tr><th>Time (IST)</th><th>Tool</th><th>Model</th><th className="num">Prompt</th><th className="num">Completion</th><th className="num">Total</th><th className="num">Latency</th><th>Status</th><th>What it did</th></tr></thead>
-                  <tbody>
-                    {activity.slice(0, 60).map((a) => (
-                      <tr key={a.id}>
-                        <td className="mono">{fmtTime(a.time)}</td>
-                        <td><b>{a.tool}</b></td>
-                        <td>{a.model}</td>
-                        <td className="num mono">{a.promptTokens.toLocaleString()}</td>
-                        <td className="num mono">{a.completionTokens.toLocaleString()}</td>
-                        <td className="num mono"><b>{a.totalTokens.toLocaleString()}</b></td>
-                        <td className="num mono">{a.latencyMs} ms</td>
-                        <td><span className={`pill ${a.status === "ok" ? "pill-buy" : "pill-sell"}`}>{a.status}</span></td>
-                        <td style={{ whiteSpace: "normal", minWidth: 220 }}>{a.summary}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </details>
-        </section>
-
-        <footer>
-          Trade Sprite — Fly.io Hacksgiving 2026 entry. Paper trading only, simulated prices, no real money,
-          no brokerage, no investment advice. Data: GET /api/portfolio, /api/trades, /api/activity, /api/prices,
-          /api/tokens, /api/wallet, /api/wallet/verify • Agent writes: POST /api/trades, POST /api/activity,
-          POST /api/wallet/entry (see README.md).
-        </footer>
-      </main>
     </>
   );
 }
