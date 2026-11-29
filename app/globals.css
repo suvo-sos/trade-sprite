@@ -388,3 +388,59 @@ details.panel .panel-body > div::-webkit-scrollbar-corner {
   .chart-col .tv-chart { min-height: 300px; }
   .tv-chart { height: 60vh; min-height: 380px; }
 }
+
+/* ---------- Header "?" help button (hollow circle) + popup modal ---------- */
+.help-btn {
+  width: 32px; height: 32px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  font: inherit; font-size: 15px; font-weight: 700; cursor: pointer;
+  background: transparent; color: var(--foreground);
+  border: 1.5px solid var(--border-strong); border-radius: 50%;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.help-btn:hover { background: var(--component-hover); border-color: var(--accent); color: var(--accent); }
+.help-btn:active { background: var(--component-active); }
+.modal-overlay {
+  position: fixed; inset: 0; z-index: 100;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex; align-items: center; justify-content: center;
+  padding: 20px;
+}
+.modal-card {
+  position: relative;
+  max-width: 520px; width: 100%;
+  background: var(--component-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+  padding: 28px;
+}
+.modal-card h3 { margin: 0 0 10px; font-size: 13px; }
+.modal-card p { margin: 0; font-size: 15px; line-height: 1.65; color: var(--foreground); }
+.modal-close {
+  position: absolute; top: 10px; right: 12px;
+  font: inherit; font-size: 20px; line-height: 1; cursor: pointer;
+  background: transparent; color: var(--foreground-muted);
+  border: none; border-radius: 8px; padding: 4px 8px;
+}
+.modal-close:hover { background: var(--component-hover); color: var(--foreground); }
+
+/* ---------- Wallet ledger filter group (All / In / Out / Agent) ---------- */
+.filter-group {
+  display: flex; gap: 4px; flex-wrap: wrap;
+  background: var(--background-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 4px;
+  margin-bottom: 8px;
+}
+.filter-btn {
+  flex: 1; white-space: nowrap;
+  font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+  background: transparent; color: var(--foreground-muted);
+  border: none; border-radius: 8px; padding: 7px 6px;
+  transition: background 0.15s, color 0.15s;
+}
+.filter-btn:hover { background: var(--component-hover); color: var(--foreground); }
+.filter-btn.active { background: var(--accent); color: #fff; }
+.filter-btn.active:hover { background: var(--accent-hover); }

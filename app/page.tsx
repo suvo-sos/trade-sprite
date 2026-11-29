@@ -47,6 +47,14 @@ export default function Home() {
   const [chartSymbol, setChartSymbol] = useState("BTC-USD");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [tab, setTab] = useState<"agent" | "wallet" | "trades">("agent");
+  const [showHelp, setShowHelp] = useState(false);
+  const [walletFilter, setWalletFilter] = useState<"all" | "in" | "out" | "agent">("all");
+  useEffect(() => {
+    if (!showHelp) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setShowHelp(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showHelp]);
   // Clock is client-only: rendering `new Date()` during SSR mismatches the
   // prerendered HTML and breaks hydration (React error #418).
   const [mounted, setMounted] = useState(false);
@@ -164,6 +172,12 @@ export default function Home() {
         : "Simulated fallback — Yahoo unreachable"
     : "";
 
+  const walletEntries = wallet?.entries ?? [];
+  const walletIn = walletEntries.filter((e) => e.type === "CREDIT");
+  const walletOut = walletEntries.filter((e) => e.type === "DEBIT");
+  const walletAgent = walletEntries.filter((e) => e.tradeId);
+  const walletFiltered = walletFilter === "in" ? walletIn : walletFilter === "out" ? walletOut : walletFilter === "agent" ? walletAgent : walletEntries;
+
   return (
     <>
       <header className="topbar">
@@ -178,9 +192,20 @@ export default function Home() {
             <Button variant="ghost" onClick={toggleTheme} aria-label="Toggle light / dark mode">
               {theme === "dark" ? "☀ Light" : "☾ Dark"}
             </Button>
+            <button className="help-btn" onClick={() => setShowHelp(true)} aria-label="About Trade Sprite" title="About Trade Sprite">?</button>
           </div>
         </div>
       </header>
+
+      {showHelp && (
+        <div className="modal-overlay" onClick={() => setShowHelp(false)} role="presentation">
+          <div className="modal-card" role="dialog" aria-modal="true" aria-label="About Trade Sprite" onClick={(e) => e.stopPropagation()}>
+            <button className="modal-close" onClick={() => setShowHelp(false)} aria-label="Close">×</button>
+            <h3>About Trade Sprite</h3>
+            <p>A paper-trading stock agent that lives on a Fly Sprite. It watches Bitcoin + US stocks, decides on prices, and places demo trades only. Prices are real Yahoo Finance data: Bitcoin is live (24/7); US + Indian stock prices here are the real Friday 27 Nov 2026 closes (replay — markets closed Sun 29 Nov 2026), not live market data, and nothing here is investment advice.</p>
+          </div>
+        </div>
+      )}
 
       {/* Two columns only: sidebar (40%, all content) + chart (60%, sticky) */}
       <section className="top-row" id="chart">
@@ -191,17 +216,7 @@ export default function Home() {
             <button role="tab" aria-selected={tab === "wallet"} className={`tab-btn ${tab === "wallet" ? "active" : ""}`} onClick={() => setTab("wallet")}>Wallet</button>
             <button role="tab" aria-selected={tab === "trades"} className={`tab-btn ${tab === "trades" ? "active" : ""}`} onClick={() => setTab("trades")}>Trades</button>
           </div>
-
-          {/* Intro note — always visible */}
-          <Card className="card-flat">
-            <div className="intro" style={{ margin: 0 }}>
-              A paper-trading stock agent that lives on a Fly Sprite. It watches Bitcoin + US stocks, decides on
-              prices, and places <b>demo trades only</b>. Prices are <b>real Yahoo Finance data</b>: Bitcoin is
-              <b> live (24/7)</b>; US + Indian stock prices here are the real <b>Friday 27 Nov 2026 closes</b>
-              (replay — markets closed Sun 29 Nov 2026), not live market data, and nothing here is investment advice.
-              {error ? <span style={{ color: "var(--destructive)" }}> API error: {error}</span> : ""}
-            </div>
-          </Card>
+          {error ? <div className="sub" style={{ color: "var(--destructive)" }}>API error: {error}</div> : ""}
 
           {/* Watchlist — always visible, drives the chart */}
           <Card>
@@ -404,8 +419,14 @@ export default function Home() {
                 <CardTitle>Money history — every in / out</CardTitle>
                 <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>{wallet ? `${wallet.entries.length} entries` : ""}</span>
               </CardHeader>
+              <div className="filter-group" role="group" aria-label="Filter money history">
+                <button className={`filter-btn ${walletFilter === "all" ? "active" : ""}`} onClick={() => setWalletFilter("all")}>All ({walletEntries.length})</button>
+                <button className={`filter-btn ${walletFilter === "in" ? "active" : ""}`} onClick={() => setWalletFilter("in")}>In ({walletIn.length})</button>
+                <button className={`filter-btn ${walletFilter === "out" ? "active" : ""}`} onClick={() => setWalletFilter("out")}>Out ({walletOut.length})</button>
+                <button className={`filter-btn ${walletFilter === "agent" ? "active" : ""}`} onClick={() => setWalletFilter("agent")}>Agent ({walletAgent.length})</button>
+              </div>
               <div>
-                {(wallet?.entries ?? []).slice().reverse().map((e) => (
+                {walletFiltered.slice().reverse().map((e) => (
                   <div key={e.id} className="trade-row">
                     <div className="trade-line1">
                       <span><span className={`pill ${e.type === "CREDIT" ? "pill-buy" : "pill-sell"}`}>{e.type}</span> <b>{e.symbol ?? "—"}</b> <span className="mono">#{e.seq}</span>{e.qty !== null && e.price !== null ? <span className="mono"> {e.qty} @ {fmtPrice(e.price, "USD")}</span> : ""}</span>
@@ -418,6 +439,7 @@ export default function Home() {
                 ))}
                 {!wallet && <div className="sub">Loading wallet…</div>}
                 {wallet && wallet.entries.length === 0 && <div className="sub">No money movements yet — only the opening balance.</div>}
+                {wallet && wallet.entries.length > 0 && walletFiltered.length === 0 && <div className="sub">No entries in this part of the log yet.</div>}
               </div>
             </Card>
           </>)}
