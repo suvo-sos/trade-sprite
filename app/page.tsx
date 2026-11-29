@@ -207,6 +207,10 @@ export default function Home() {
   // Sidebar derivations — all from the same fetched API data, nothing invented.
   const UNIVERSE = ["TSLA", "NVDA", "ANT", "GLD", "AAPL"];
   const holdingBySym = new Map((portfolio?.holdings ?? []).map((h) => [h.symbol, h]));
+  // Trades + open position for the chart symbol only — drawn on the chart
+  // as buy/sell markers and Entry / TP +3% / SL -2% price lines.
+  const chartTrades = trades.filter((t) => t.symbol === chartSymbol);
+  const chartHolding = holdingBySym.get(chartSymbol) ?? null;
   const universeRows = UNIVERSE.map((sym) => {
     const price = prices.find((x) => x.symbol === sym);
     const h = holdingBySym.get(sym);
@@ -527,7 +531,7 @@ export default function Home() {
               </button>
             ))}
           </div>
-          <TradingChart price={chartForChart} theme={theme} />
+          <TradingChart price={chartForChart} theme={theme} trades={chartTrades} position={chartHolding} />
           {chartPrice && chartPrice.history && chartPrice.history.length >= 2 && (
             <div className="chart-stats">
               <span>Low <b className="mono">{fmtPrice(Math.min(...(chartForChart?.history ?? chartPrice.history)), chartPrice.currency)}</b></span>
