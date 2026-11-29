@@ -707,9 +707,11 @@ async function llmAnalysis(quotes, holdings, newsDigest = "", toolDigest = "", m
         model,
         // Fallbacks, tried in order if the router's pick is down or
         // rate-limited, so the call does not fail on one bad free model.
-        // All three were free in the live OpenRouter catalog on 29 Nov 2026
+        // All were free in the live OpenRouter catalog on 29 Nov 2026
         // (gemma-4-31b-it:free was verified with a real call that day).
+        // Flint first — the user's pick.
         models: [
+          "recursive/flint-v1.0:free",
           "google/gemma-4-31b-it:free",
           "google/gemma-4-26b-a4b-it:free",
           "liquid/lfm-3-1.7b:free",
