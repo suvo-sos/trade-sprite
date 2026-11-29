@@ -40,8 +40,10 @@ FROM base
 # Copy built application
 COPY --from=build /app /app
 
-# Entrypoint sets up the container.
-ENTRYPOINT [ "/app/docker-entrypoint.js" ]
+# Entrypoint sets up the container. Run via node explicitly: the .js file
+# is not executable in the git checkout, and exec'ing it directly fails
+# with "Permission denied" on Fly (machine crash-loops, deploy times out).
+ENTRYPOINT [ "node", "/app/docker-entrypoint.js" ]
 
 # Start the server by default, this can be overwritten at runtime
 EXPOSE 3000
