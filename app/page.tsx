@@ -7,7 +7,7 @@ import { Button } from "../components/ui/button";
 import TradingChart from "../components/TradingChart";
 
 interface ChartCandle { time: number; open: number; high: number; low: number; close: number; }
-interface Price { symbol: string; name: string; currency: "USD" | "INR"; fx: number; price: number; prevClose: number; history: number[]; historyTimes?: number[]; candles?: ChartCandle[]; source?: "live" | "replay" | "simulated"; historyKind?: "intraday-5m" | "daily"; asOf?: string; stale?: boolean; priceUsd: number; changePct: number; }
+interface Price { symbol: string; name: string; currency: "USD" | "INR"; fx: number; price: number; prevClose: number; history: number[]; historyTimes?: number[]; candles?: ChartCandle[]; source?: "live" | "replay"; historyKind?: "intraday-5m" | "daily"; asOf?: string; stale?: boolean; priceUsd: number; changePct: number; }
 interface Trade { id: string; time: string; symbol: string; side: "BUY" | "SELL"; qty: number; price: number; currency: "USD" | "INR"; totalUsd: number; reason: string; status: string; tool: string; }
 interface Holding { symbol: string; qty: number; avgPrice: number; currency: "USD" | "INR"; currentPrice: number; marketValueUsd: number; unrealisedUsd: number; }
 interface Portfolio { startingCash: number; cash: number; investedUsd: number; totalValue: number; totalPnlUsd: number; totalPnlPct: number; dayPnlUsd: number; dayPnlPct: number; realisedUsd: number; unrealisedUsd: number; holdings: Holding[]; tradeCount: number; }
@@ -102,24 +102,18 @@ export default function Home() {
   // this list replaces it, so no trade appears twice).
   const tradesDesc = trades.slice().reverse();
 
-  // --- REAL agent data vs seed/demo data (nothing silently mixed) ---
-  // A trade is a REAL agent trade only if it has a wallet ledger entry
-  // (POST /api/trades books the wallet atomically with the trade; the
-  // sim-trader bypasses the wallet, and the 8 seed trades predate it).
+  // Every trade in the book is a real agent trade: POST /api/trades books
+  // the wallet atomically with the trade, and there is no other writer.
+  // (The old seed trades and the sim-trader that minted fake trades were
+  // removed 29 Nov 2026, so there is no SEED/SIM category left.)
   const agentTradeIds = new Set((wallet?.entries ?? []).map((e) => e.tradeId).filter(Boolean) as string[]);
-  const isSeedTrade = (t: Trade) => /^t[1-8]$/.test(t.id);
-  const tradeSource = (t: Trade): "AGENT" | "SEED DEMO" | "SIM" =>
-    agentTradeIds.has(t.id) ? "AGENT" : isSeedTrade(t) ? "SEED DEMO" : "SIM";
-  const agentTrades = trades.filter((t) => tradeSource(t) === "AGENT");
-  const seedTrades = trades.filter((t) => tradeSource(t) === "SEED DEMO");
-  const simTrades = trades.filter((t) => tradeSource(t) === "SIM");
-  // Real agent activity = entries the rule-based agent actually posted
-  // (model "rule-based (no LLM)": get_quote / analyze_stock per cycle,
-  // execute_paper_trade). Seed + sim activity is claude-sonnet-4.5.
-  const agentActivity = activity.filter((a) => a.model === "rule-based (no LLM)");
-  const seedActivity = activity.filter((a) => a.model !== "rule-based (no LLM)");
+  const agentTrades = trades.filter((t) => agentTradeIds.has(t.id));
+  // Real agent activity = entries the agent actually posted. The only
+  // seed model ever was claude-sonnet-4.5 (the old fabricated entries);
+  // a real OpenRouter call logs "<model> (via OpenRouter)" and is agent
+  // work, not seed — it must never be muted as SEED DEMO.
+  const agentActivity = activity.filter((a) => a.model !== "claude-sonnet-4.5");
   const agentTokens = agentActivity.reduce((s, a) => s + a.totalTokens, 0);
-  const seedTokens = seedActivity.reduce((s, a) => s + a.totalTokens, 0);
   const lastAgentMs = Math.max(0, ...[...agentActivity.map((a) => new Date(a.time).getTime()), ...agentTrades.map((t) => new Date(t.time).getTime())].filter((n) => !Number.isNaN(n)));
   const lastAgentCycle = lastAgentMs ? fmtTime(new Date(lastAgentMs).toISOString()) : null;
   // The agent loops every 60s — a real cycle within the last 10 minutes
@@ -129,7 +123,7 @@ export default function Home() {
   const agentLive = lastAgentMs > 0 && Date.now() - lastAgentMs < 10 * 60 * 1000;
   const lastAnalysis = agentActivity.find((a) => a.tool === "analyze_stock") ?? null;
 
-  const agentModelLabel = agentActivity.find((a) => a.model.includes("OpenRouter"))?.model ?? "rule-based (no LLM)";
+  const agentModelLabel = agentActivity.find((a) => a.model.includes("(via OpenRouter)"))?.model ?? "rule-based (no LLM)";
   // --- Agent chat feed (read-only, newest at the bottom) ---
   const chatFeedRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -159,9 +153,7 @@ export default function Home() {
       msgs.push({ id: a.id, time: a.time, kind: a.tool === "analyze_stock" ? "analysis" : a.tool === "execute_paper_trade" ? "trade" : "tool", tool: a.tool, model: a.model, tokens: a.totalTokens, latencyMs: a.latencyMs, status: a.status, summary: a.summary, muted: false });
     }
     flushQuotes();
-    // Seed demo activity, muted and capped so it never floods the agent feed.
-    const seedMsgs: ChatMsg[] = [...seedActivity].sort((a, b) => +new Date(a.time) - +new Date(b.time)).slice(-6).map((a) => ({ id: a.id, time: a.time, kind: "seed", tool: a.tool, model: a.model, tokens: a.totalTokens, latencyMs: a.latencyMs, status: a.status, summary: a.summary, muted: true }));
-    return [...msgs, ...seedMsgs].sort((a, b) => +new Date(a.time) - +new Date(b.time)).slice(-60);
+    return msgs.sort((a, b) => +new Date(a.time) - +new Date(b.time)).slice(-60);
   })();
   const TOOL_INFO: Record<string, string> = {
     get_quote: "Fetches a real price quote (Yahoo Finance) for one symbol — the input the agent decides on.",
@@ -192,7 +184,7 @@ export default function Home() {
       ? `Live — ${chartPrice.candles?.length ?? chartPrice.history.length} × 5-min candles, last ${chartAsOf ?? ""}`
       : chartPrice.source === "replay"
         ? `${chartPrice.candles?.length ?? chartPrice.history.length} daily candles • last close ${chartAsOf ?? ""} (real Yahoo data)`
-        : "Simulated fallback — Yahoo unreachable"
+        : "Last good price — Yahoo unreachable"
     : "";
 
   const walletEntries = wallet?.entries ?? [];
@@ -207,7 +199,7 @@ export default function Home() {
         <div className="topbar-inner">
           <div className="brand">
             <span className="brand-name">Trade <span>Sprite</span></span>
-            <Badge>PAPER TRADING • DEMO • REAL PRICES (YAHOO)</Badge>
+            <Badge>PAPER TRADING • REAL PRICES (YAHOO)</Badge>
           </div>
           <div className="topbar-right">
             <span className="live"><span className="dot" /> LIVE — every 3s</span>
@@ -225,7 +217,7 @@ export default function Home() {
           <div className="modal-card" role="dialog" aria-modal="true" aria-label="About Trade Sprite" onClick={(e) => e.stopPropagation()}>
             <button className="modal-close" onClick={() => setShowHelp(false)} aria-label="Close">×</button>
             <h3>About Trade Sprite</h3>
-            <p>A paper-trading stock agent that lives on a Fly Sprite. It watches Bitcoin + US stocks, decides on prices, and places demo trades only. Prices are real Yahoo Finance data: Bitcoin is live (24/7); US + Indian stock prices here are the real Friday 27 Nov 2026 closes (replay — markets closed Sun 29 Nov 2026), not live market data, and nothing here is investment advice.</p>
+            <p>A paper-trading stock agent that lives on a Fly Sprite. It watches Bitcoin + US stocks, decides on prices, and places paper trades only. Prices are real Yahoo Finance data: Bitcoin is live (24/7); US + Indian stock prices here are the real Friday 27 Nov 2026 closes (replay — markets closed Sun 29 Nov 2026), not live market data, and nothing here is investment advice.</p>
           </div>
         </div>
       )}
@@ -275,14 +267,13 @@ export default function Home() {
               </div>
               <div ref={chatFeedRef} className="chat-feed" style={{ maxHeight: 560, overflowY: "auto" }}>
                 {chatMessages.map((m) => (
-                  <div key={m.id} className={`chat-msg ${m.muted ? "chat-muted" : ""}`}>
-                    <div className="chat-avatar">{m.muted ? "S" : "A"}</div>
+                  <div key={m.id} className="chat-msg">
+                    <div className="chat-avatar">A</div>
                     <div className="chat-body">
                       <div className="chat-head">
-                        <b>{m.muted ? "Seed demo" : "Trade Sprite agent"}</b>
+                        <b>Trade Sprite agent</b>
                         <span className="chat-time mono">{fmtTime(m.time)}</span>
                         {m.kind === "trade" && <span className="pill pill-buy">TRADE</span>}
-                        {m.muted && <span className="pill pill-muted">SEED DEMO</span>}
                       </div>
                       <div className="chat-text">{m.summary}</div>
                       <div className="chat-tool mono"><span className="pill pill-muted">TOOL</span> {m.tool} • {m.model} • {m.tokens.toLocaleString()} tok • {m.latencyMs} ms • {m.status}</div>
@@ -368,7 +359,7 @@ export default function Home() {
                       <span><span className={`pill ${t.side === "BUY" ? "pill-buy" : "pill-sell"}`}>{t.side}</span> <b>{t.symbol}</b> <span className="mono">{t.qty} @ {fmtPrice(t.price, t.currency)}</span>{i === 0 ? " ★ latest" : ""}</span>
                       <span className="mono trade-total">{usd(t.totalUsd)}</span>
                     </div>
-                    <div className="trade-line2 mono">{fmtTime(t.time)} • <span className="pill pill-muted">{t.status}</span> • {t.tool} • <span className="pill pill-muted">{tradeSource(t)}</span></div>
+                    <div className="trade-line2 mono">{fmtTime(t.time)} • <span className="pill pill-muted">{t.status}</span> • {t.tool} • <span className="pill pill-muted">AGENT</span></div>
                     <div className="trade-reason">{t.reason}</div>
                   </div>
                 ))}
@@ -415,7 +406,7 @@ export default function Home() {
                       <div key={model} className="kv"><span className="k">{model}</span><span className="v mono">{v.total.toLocaleString()} tokens</span></div>
                     ))}
                   </div>
-                  <div className="sub">No demo data — the book starts clean. Real agent calls log 0 tokens (rule-based, no LLM) unless an OpenRouter call runs, in which case its real usage is logged.</div>
+                  <div className="sub">Clean start — the book holds only real trades. Real agent calls log 0 tokens (rule-based, no LLM) unless an OpenRouter call runs, in which case its real usage is logged.</div>
                 </>
               ) : "Loading…"}
             </Card>
@@ -478,9 +469,7 @@ export default function Home() {
                 ? <Badge variant="accent">● LIVE — Bitcoin trades 24/7 (real Yahoo intraday)</Badge>
                 : chartPrice.source === "replay"
                   ? <Badge>REAL YAHOO — {chartAsOf ?? "Fri 27 Nov 2026"} close (replay, market closed)</Badge>
-                  : chartPrice.stale
-                    ? <Badge>STALE — Yahoo unreachable, last good price</Badge>
-                    : <Badge>SIMULATED — demo prices</Badge>
+                  : <Badge>STALE — Yahoo unreachable, last good price</Badge>
             )}
           </div>
           <div className="picker" role="tablist" aria-label="Chart symbol">

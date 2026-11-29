@@ -57,7 +57,7 @@ export const YAHOO_SYMBOLS = [
   "TCS.NS",
 ] as const;
 
-const UA = { "User-Agent": "TradeSprite-Dashboard/1.0 (paper trading demo)" };
+const UA = { "User-Agent": "TradeSprite-Dashboard/1.0 (paper trading)" };
 
 interface YahooResult {
   meta: { regularMarketPrice?: number; regularMarketTime?: number; chartPreviousClose?: number };

@@ -30,7 +30,7 @@ export interface ChartPrice {
   historyTimes?: number[];
   /** Real OHLC candles (Yahoo). When present the chart is candlesticks. */
   candles?: ChartCandle[];
-  source?: "live" | "replay" | "simulated";
+  source?: "live" | "replay";
   historyKind?: "intraday-5m" | "daily";
   asOf?: string;
   stale?: boolean;

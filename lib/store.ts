@@ -15,14 +15,14 @@ export interface Price {
   /** Price in native currency. */
   price: number;
   prevClose: number;
-  /** Last ~20 simulated ticks, native currency, for the sparkline. */
+  /** Last ~20 price points, native currency, for the sparkline. */
   history: number[];
   /** Real unix timestamps for `history` (from Yahoo) — absent on seed rows. */
   historyTimes?: number[];
   /** Real OHLC candles (from Yahoo) — absent on seed rows. */
   candles?: { time: number; open: number; high: number; low: number; close: number }[];
-  /** "live" = BTC intraday; "replay" = real Friday-close; "simulated" = seed fallback. */
-  source?: "live" | "replay" | "simulated";
+  /** "live" = BTC intraday; "replay" = real Friday-close. */
+  source?: "live" | "replay";
   /** "intraday-5m" for BTC, "daily" for equities. */
   historyKind?: "intraday-5m" | "daily";
   /** ISO time of the last real candle. */

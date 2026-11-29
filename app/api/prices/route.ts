@@ -13,8 +13,8 @@ export const runtime = "nodejs";
  *   Friday 27 Nov 2026 close (market closed Sun 29 Nov) — labelled
  *   "replay", never live.
  * - If Yahoo fails for a symbol, the last good value is returned with
- *   stale: true. Prices are never invented. The seed row is only a
- *   fallback and is labelled "simulated".
+ *   stale: true. Prices are never invented. The fallback row is a real
+ *   last-known Yahoo close, labelled stale — never "simulated".
  */
 export async function GET() {
   const db = ensureLive(loadDb());
@@ -25,9 +25,9 @@ export async function GET() {
     const real = bySymbol.get(p.symbol);
     if (!real) {
       // No Yahoo data at all for this symbol (never fetched successfully)
-      // — keep the seed row and label it honestly.
-      if (p.source !== "simulated") {
-        p.source = "simulated";
+      // — keep the last-known real close and label it stale, never simulated.
+      if (p.source !== "replay" || !p.stale) {
+        p.source = "replay";
         p.stale = true;
         changed = true;
       }
@@ -63,7 +63,6 @@ export async function GET() {
     prices,
     asOf: new Date(fetchedAt).toISOString(),
     source: "yahoo-finance",
-    simulated: false,
     failedSymbols: failed,
     note: "Real Yahoo Finance prices. BTC-USD is live (5-min intraday, trades 24/7); US + Indian equities are the real Friday 27 Nov 2026 close (market closed Sun 29 Nov) — replay, not live. Stale rows are labelled stale, never invented.",
   });

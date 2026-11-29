@@ -8,7 +8,7 @@ export const runtime = "nodejs";
 export async function GET() {
   const db = ensureLive(loadDb());
   const trades = [...db.trades].sort((a, b) => +new Date(b.time) - +new Date(a.time));
-  return NextResponse.json({ trades, count: trades.length, simulated: true });
+  return NextResponse.json({ trades, count: trades.length });
 }
 
 // ---------------------------------------------------------------------------
