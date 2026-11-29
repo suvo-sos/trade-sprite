@@ -44,6 +44,8 @@ export interface Trade {
   reason: string;
   status: "FILLED";
   tool: string;
+  /** Which book the trade belongs to: "short" (70%, $700) or "long" (30%, $300). Absent on old trades — read as "short". */
+  book?: "short" | "long";
 }
 
 export interface Activity {
@@ -162,6 +164,8 @@ export interface Holding {
   marketValueUsd: number;
   costUsd: number;
   unrealisedUsd: number;
+  /** Which book this position belongs to. A symbol is never in both books. */
+  book: "short" | "long";
 }
 
 export interface Portfolio {
@@ -183,17 +187,18 @@ export function computePortfolio(db: Db): Portfolio {
   const priceBySymbol = new Map(db.prices.map((p) => [p.symbol, p]));
   let cash = db.startingCash;
   let realised = 0;
-  const pos = new Map<string, { qty: number; costUsd: number; avgPrice: number; currency: "USD" | "INR"; fx: number }>();
+  const pos = new Map<string, { qty: number; costUsd: number; avgPrice: number; currency: "USD" | "INR"; fx: number; book: "short" | "long" }>();
 
   for (const t of db.trades) {
     const usd = t.totalUsd;
     if (t.side === "BUY") {
       cash -= usd;
-      const cur = pos.get(t.symbol) ?? { qty: 0, costUsd: 0, avgPrice: t.price, currency: t.currency, fx: t.fx };
+      const cur = pos.get(t.symbol) ?? { qty: 0, costUsd: 0, avgPrice: t.price, currency: t.currency, fx: t.fx, book: t.book ?? "short" };
       const newQty = cur.qty + t.qty;
       cur.avgPrice = (cur.avgPrice * cur.qty + t.price * t.qty) / newQty;
       cur.qty = newQty;
       cur.costUsd += usd;
+      cur.book = t.book ?? "short";
       pos.set(t.symbol, cur);
     } else {
       cash += usd;
@@ -228,6 +233,7 @@ export function computePortfolio(db: Db): Portfolio {
       marketValueUsd: +market.toFixed(2),
       costUsd: +h.costUsd.toFixed(2),
       unrealisedUsd: +(market - h.costUsd).toFixed(2),
+      book: h.book ?? "short",
     });
   }
   holdings.sort((a, b) => b.marketValueUsd - a.marketValueUsd);

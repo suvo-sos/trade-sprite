@@ -16,9 +16,15 @@ One cycle is one ReAct iteration, not a fixed pipeline:
 OBSERVE   Full Data API (/api/agent/state) + live quotes (Yahoo) + news (Firecrawl)
 THINK     Tool suite runs over the candidates (see §3) — each tool returns a
           typed observation, logged with its name so the trace is auditable
-DECIDE    The deterministic rule (pick-one, SELL +3% / stop-loss first, else
-          BUY biggest dip ≥2%) reads the tool observations; the LLM is
-          advisory only and never executes a trade by itself
+DECIDE    The deterministic rule (pick-one, two books 70% short / 30% long:
+          take-loss first, then take-profit +3% short / +10% long, then long
+          trend break, then BUY biggest dip ≥2% with short cash, else BUY
+          strongest 1y trend ≥50 with long cash) reads the tool
+          observations; the LLM is advisory only and never executes a
+          trade by itself. A symbol is never in both books. Long buys are
+          fractional (3dp). Wipe-recovery: if the dashboard book is reset
+          (0 holdings, $1,000 wallet) while the agent remembers open
+          trades, the agent clears them and resets the books to $700/$300.
 ACT       At most 1 trade per cycle, via POST /api/trades (wallet-enforced)
 REFLECT   Journal the cycle, write the trade record, reduce context (see §5)
 ```

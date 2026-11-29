@@ -39,12 +39,16 @@ One cycle every 60 seconds. Each cycle it scores all 5 symbols on the same rule 
 
 **The rule:**
 
-1. **Take-loss first.** A holding at or below its recorded stop is sold at once. The stop is set at entry, just below support.
-2. **Take-profit next.** A holding up 3% or more vs its average cost is sold, biggest gain first.
-3. **Buy the dip.** Otherwise the biggest dip of 2% or more vs the previous close wins. The buy uses all available cash.
-4. **Nothing qualifies, no trade.** The full ranking is logged, so it is always visible why.
+The $1,000 wallet is split into two books: **short-term 70% ($700)** and **long-term 30% ($300)**. A symbol is never in both books at once.
 
-Buys are all in, sells are all out. The agent never spends cash it does not have and never sells shares it does not hold.
+1. **Take-loss first.** A holding at or below its recorded stop is sold at once. The short stop is set at entry, just below support. The long stop is entry minus 5%.
+2. **Take-profit next.** A short holding up 3% or more is sold, biggest gain first. A long holding needs 10%.
+3. **Long trend break.** A long holding whose 1 year trend score turned down is sold, the long thesis is gone.
+4. **Buy the dip (short).** Otherwise the biggest dip of 2% or more vs the previous close wins. The buy uses all short book cash.
+5. **Buy the trend (long).** Otherwise the strongest 1 year uptrend (score 50 or more) wins. The buy uses all long book cash. Long buys are fractional, so one expensive share never blocks the long book.
+6. **Nothing qualifies, no trade.** The full ranking is logged, so it is always visible why.
+
+Buys are all in for their book, sells are all out. The agent never spends cash it does not have and never sells shares it does not hold. If a deploy wipes the dashboard book, the agent notices, resets both books to $700 and $300, and resumes trading.
 
 ## The tools
 

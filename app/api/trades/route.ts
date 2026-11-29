@@ -55,6 +55,8 @@ async function handlePost(req: Request) {
   try {
     const body = await req.json();
     const { symbol, side, qty, price, reason, tool, model, promptTokens, completionTokens, latencyMs } = body ?? {};
+    // Which book the trade belongs to: "short" (70%, $700) or "long" (30%, $300). Defaults to "short" for old callers.
+    const book: "short" | "long" = body?.book === "long" ? "long" : "short";
     if (typeof symbol !== "string" || !symbol) return NextResponse.json({ error: "symbol is required" }, { status: 400 });
     if (side !== "BUY" && side !== "SELL") return NextResponse.json({ error: "side must be BUY or SELL" }, { status: 400 });
     if (typeof qty !== "number" || qty <= 0) return NextResponse.json({ error: "qty must be a positive number" }, { status: 400 });
@@ -109,6 +111,7 @@ async function handlePost(req: Request) {
       reason: typeof reason === "string" && reason ? reason : "Agent decision",
       status: "FILLED",
       tool: typeof tool === "string" && tool ? tool : "execute_paper_trade",
+      book,
     };
 
     // --- ATOMIC STEP: wallet entry + trade record, together ---

@@ -49,6 +49,8 @@ export interface ChartTradeMark {
 export interface ChartPosition {
   avgPrice: number;
   qty: number;
+  /** Which book the position belongs to — decides the TP/SL lines. */
+  book?: "short" | "long";
 }
 
 type AnySeries = ISeriesApi<"Area"> | ISeriesApi<"Candlestick">;
@@ -224,21 +226,24 @@ export default function TradingChart({
       axisLabelVisible: true,
       title: "Prev close",
     });
-    // Open-position zones for the shown symbol (visual only — the agent
-    // sells on its +3% rule; the SL line is a visual zone, the agent does
-    // not auto-exit at it yet). Removed + recreated every run like the
-    // prev-close line.
+    // Open-position zones for the shown symbol. The lines match the
+    // book's rule, so they are the levels the agent actually sells at:
+    // SHORT book TP +3% / SL -2%, LONG book TP +10% / SL -5%. The agent
+    // auto-exits at the stop (take-loss, priority over take-profit).
     for (const line of levelLinesRef.current) series.removePriceLine(line);
     levelLinesRef.current = [];
     if (position && position.qty > 0 && position.avgPrice > 0) {
       const entry = position.avgPrice;
-      const tp = entry * 1.03; // matches the agent's SELL rule (+3% gain)
-      const sl = entry * 0.98; // visual stop zone (-2%)
+      const isLong = position.book === "long";
+      const tpPct = isLong ? 0.10 : 0.03; // matches the agent's SELL rule for the book
+      const slPct = isLong ? 0.05 : 0.02; // matches the agent's stop for the book
+      const tp = entry * (1 + tpPct);
+      const sl = entry * (1 - slPct);
       const money = (n: number) => "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
       levelLinesRef.current = [
         series.createPriceLine({ price: entry, color: "#0070f3", lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: true, title: `Entry ${money(entry)}` }),
-        series.createPriceLine({ price: tp, color: "#17c964", lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: `TP +3% ${money(tp)}` }),
-        series.createPriceLine({ price: sl, color: "#f31260", lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: `SL -2% ${money(sl)}` }),
+        series.createPriceLine({ price: tp, color: "#17c964", lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: `TP +${Math.round(tpPct * 100)}% ${money(tp)}` }),
+        series.createPriceLine({ price: sl, color: "#f31260", lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: `SL -${Math.round(slPct * 100)}% ${money(sl)}` }),
       ];
     }
   }, [price, trades, position]);

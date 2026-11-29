@@ -10,8 +10,8 @@ import { RobotIcon, AiBrainIcon, TimerIcon, HistoryIcon, RefreshIcon, TargetIcon
 
 interface ChartCandle { time: number; open: number; high: number; low: number; close: number; }
 interface Price { symbol: string; name: string; currency: "USD" | "INR"; fx: number; price: number; prevClose: number; history: number[]; historyTimes?: number[]; candles?: ChartCandle[]; source?: "live" | "replay"; historyKind?: "intraday-5m" | "daily"; asOf?: string; stale?: boolean; priceUsd: number; changePct: number; }
-interface Trade { id: string; time: string; symbol: string; side: "BUY" | "SELL"; qty: number; price: number; currency: "USD" | "INR"; totalUsd: number; reason: string; status: string; tool: string; }
-interface Holding { symbol: string; qty: number; avgPrice: number; currency: "USD" | "INR"; currentPrice: number; marketValueUsd: number; unrealisedUsd: number; }
+interface Trade { id: string; time: string; symbol: string; side: "BUY" | "SELL"; qty: number; price: number; currency: "USD" | "INR"; totalUsd: number; reason: string; status: string; tool: string; book?: "short" | "long"; }
+interface Holding { symbol: string; qty: number; avgPrice: number; currency: "USD" | "INR"; currentPrice: number; marketValueUsd: number; unrealisedUsd: number; book?: "short" | "long"; }
 interface Portfolio { startingCash: number; cash: number; investedUsd: number; totalValue: number; totalPnlUsd: number; totalPnlPct: number; dayPnlUsd: number; dayPnlPct: number; realisedUsd: number; unrealisedUsd: number; holdings: Holding[]; tradeCount: number; }
 interface Activity { id: string; time: string; tool: string; model: string; promptTokens: number; completionTokens: number; totalTokens: number; latencyMs: number; status: string; summary: string; }
 interface Tokens { totalPrompt: number; totalCompletion: number; totalTokens: number; estimatedCostUsd: number; calls: number; trades: number; tokensPerTrade: number; byTool: Record<string, { calls: number; prompt: number; completion: number; total: number }>; byModel: Record<string, { calls: number; prompt: number; completion: number; total: number }>; }
@@ -243,6 +243,23 @@ export default function Home() {
   const walletAgent = walletEntries.filter((e) => e.tradeId);
   const walletFiltered = walletFilter === "in" ? walletIn : walletFilter === "out" ? walletOut : walletFilter === "agent" ? walletAgent : walletEntries;
 
+  // 70/30 split, computed from the trades themselves: each book started
+  // with its allocation ($700 short / $300 long), every BUY debits its
+  // book and every SELL credits it back, so book cash = allocation -
+  // buys + sells. Invested (market value) comes from the holdings, which
+  // carry their book. The two books always add up to the wallet.
+  const bookCash = (book: "short" | "long") => {
+    const alloc = book === "short" ? 700 : 300;
+    let cash = alloc;
+    for (const t of trades) {
+      if ((t.book ?? "short") !== book) continue;
+      cash += t.side === "BUY" ? -t.totalUsd : t.totalUsd;
+    }
+    return cash;
+  };
+  const bookInvested = (book: "short" | "long") =>
+    (portfolio?.holdings ?? []).filter((h) => (h.book ?? "short") === book).reduce((s, h) => s + h.marketValueUsd, 0);
+
   return (
     <>
       <header className="topbar">
@@ -350,6 +367,11 @@ export default function Home() {
                 {wallet ? (wallet.verification.ok ? <Badge variant="success"><HugeiconsIcon icon={CheckmarkBadge01Icon} size={13} strokeWidth={2} /> VERIFIED</Badge> : <Badge variant="danger">✗ BROKEN</Badge>) : <Badge>…</Badge>}
               </CardHeader>
               <div className="big mono" style={{ fontSize: 28 }}>{portfolio ? usd(portfolio.totalValue) : "…"}</div>
+              {/* 70/30 split — two books inside the one $1,000 wallet. */}
+              <div className="book-split">
+                <div className="book-row"><span className="pill pill-muted">SHORT 70%</span><span className="mono">Cash {usd(bookCash("short"))} • Invested {usd(bookInvested("short"))}</span></div>
+                <div className="book-row"><span className="pill pill-long">LONG 30%</span><span className="mono">Cash {usd(bookCash("long"))} • Invested {usd(bookInvested("long"))}</span></div>
+              </div>
               <div className="stat-grid">
                 <div className="stat-tile"><HugeiconsIcon icon={Cash01Icon} size={20} strokeWidth={1.8} /><div className="stat-value">{portfolio ? usd(portfolio.cash) : "…"}</div><div className="stat-label">Cash</div></div>
                 <div className="stat-tile"><HugeiconsIcon icon={LayersIcon} size={20} strokeWidth={1.8} /><div className="stat-value">{portfolio ? usd(portfolio.investedUsd) : "…"}</div><div className="stat-label">Invested</div></div>
@@ -368,7 +390,7 @@ export default function Home() {
             <Card>
               <CardHeader>
                 <CardTitle>Universe — what the agent trades</CardTitle>
-                <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>BUY ≥2% dip • SELL ≥3% gain</span>
+                <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>SHORT: BUY ≥2% dip • SELL ≥3% gain • LONG: trend ≥50, sell +10%</span>
               </CardHeader>
               <div>
                 {universeRows.map((r) => (
@@ -398,7 +420,7 @@ export default function Home() {
                 {tradesDesc.map((t, i) => (
                   <div key={t.id} className={`trade-row ${i === 0 ? "latest-trade" : ""}`}>
                     <div className="trade-line1">
-                      <span><span className={`pill ${t.side === "BUY" ? "pill-buy" : "pill-sell"}`}>{t.side}</span> <b>{t.symbol}</b> <span className="mono">{t.qty} @ {fmtPrice(t.price, t.currency)}</span></span>
+                      <span><span className={`pill ${t.side === "BUY" ? "pill-buy" : "pill-sell"}`}>{t.side}</span> <span className={`pill ${(t.book ?? "short") === "long" ? "pill-long" : "pill-muted"}`}>{(t.book ?? "short").toUpperCase()}</span> <b>{t.symbol}</b> <span className="mono">{t.qty} @ {fmtPrice(t.price, t.currency)}</span></span>
                       <span className="mono trade-total">{usd(t.totalUsd)}</span>
                     </div>
                     <div className="trade-line2 mono">{fmtTime(t.time)} • <span className="pill pill-muted">{t.status}</span> • {t.tool} • <span className="pill pill-muted">AGENT</span></div>
@@ -419,7 +441,7 @@ export default function Home() {
                 {(portfolio?.holdings ?? []).map((h) => (
                   <div key={h.symbol} className="trade-row">
                     <div className="trade-line1">
-                      <span><b>{h.symbol}</b> <span className="mono">{h.qty} × {fmtPrice(h.avgPrice, h.currency)}</span></span>
+                      <span><b>{h.symbol}</b> <span className={`pill ${(h.book ?? "short") === "long" ? "pill-long" : "pill-muted"}`}>{(h.book ?? "short").toUpperCase()}</span> <span className="mono">{h.qty} × {fmtPrice(h.avgPrice, h.currency)}</span></span>
                       <span className="mono trade-total">{usd(h.marketValueUsd)}</span>
                     </div>
                     <div className="trade-line2 mono">Current {fmtPrice(h.currentPrice, h.currency)} • Unrealised <span className={h.unrealisedUsd >= 0 ? "pos" : "neg"}>{h.unrealisedUsd >= 0 ? "+" : ""}{usd(h.unrealisedUsd)}</span></div>

@@ -174,6 +174,22 @@ const BUY_DIP_PCT = Number(process.env.BUY_DIP_PCT || 2); // buy when down >= th
 const SELL_GAIN_PCT = Number(process.env.SELL_GAIN_PCT || 3); // sell when up >= this % vs avg cost
 const SLEEP_AFTER_TRADE_MS = Number(process.env.SLEEP_AFTER_TRADE_MS || 5 * 60 * 1000); // 5 min wakeup
 
+// CAPITAL SPLIT — 70% short-term, 30% long-term (user's rule, 29 Nov 2026).
+// Two books inside the one $1,000 wallet. A symbol can never be in both
+// books at once, so every holding (and every chart line) belongs to exactly
+// one book. SHORT ($700): the existing fast rule (dip >= 2%, sell +3% or
+// stop). LONG ($300): one position, strongest 1y uptrend (score >= 50),
+// sell +10%, stop -5%, or when the 1y trend turns down.
+const START_CAPITAL = 1000;
+const SHORT_PCT = 70;
+const LONG_PCT = 30;
+const SHORT_CAPITAL = (START_CAPITAL * SHORT_PCT) / 100; // $700
+const LONG_CAPITAL = (START_CAPITAL * LONG_PCT) / 100; // $300
+const LONG_TREND_MIN = 50; // 1y trend score to open a long position
+const LONG_TAKE_PROFIT_PCT = 10;
+const LONG_STOP_PCT = 5; // long stop = entry - 5%
+const LONG_TREND_EXIT = 0; // sell the long position if 1y trend score falls below this
+
 // MISSION — grow the starting $1,000 as much as possible, for people in
 // need. Targets in order; crossing one means a gift goes to people in need.
 const MISSION_TARGETS = [1500, 2000, 3000, 5000, 10000, 100000];
@@ -225,23 +241,30 @@ function journal(file, record) {
 
 // Persistent agent state (survives restarts): the post-trade sleep
 // (cooldownUntil), the open trades (symbol -> { tradeId, entry, qty,
-// stop, target }), and the mission milestones already hit.
-let agentState = { cooldownUntil: 0, openTrades: {}, milestonesHit: [] };
+// stop, target, book }), the per-book cash (short $700 / long $300 at the
+// start — updated on every trade the agent posts), and the mission
+// milestones already hit.
+let agentState = { cooldownUntil: 0, openTrades: {}, milestonesHit: [], books: { short: { cash: SHORT_CAPITAL }, long: { cash: LONG_CAPITAL } } };
 function loadAgentState() {
   try {
     const s = JSON.parse(fs.readFileSync(path.join(WORK_DIR, "state.json"), "utf-8"));
+    const bookCash = (v, dflt) => (typeof v === "number" && v >= 0 ? v : dflt);
     agentState = {
       cooldownUntil: typeof s.cooldownUntil === "number" ? s.cooldownUntil : 0,
       openTrades: s.openTrades && typeof s.openTrades === "object" ? s.openTrades : {},
       milestonesHit: Array.isArray(s.milestonesHit) ? s.milestonesHit : [],
+      books: {
+        short: { cash: bookCash(s.books?.short?.cash, SHORT_CAPITAL) },
+        long: { cash: bookCash(s.books?.long?.cash, LONG_CAPITAL) },
+      },
     };
-  } catch { agentState = { cooldownUntil: 0, openTrades: {}, milestonesHit: [] }; }
+  } catch { agentState = { cooldownUntil: 0, openTrades: {}, milestonesHit: [], books: { short: { cash: SHORT_CAPITAL }, long: { cash: LONG_CAPITAL } } }; }
 }
 function saveState(state) {
   try {
     fs.writeFileSync(
       path.join(WORK_DIR, "state.json"),
-      JSON.stringify({ ...state, cooldownUntil: agentState.cooldownUntil, openTrades: agentState.openTrades, milestonesHit: agentState.milestonesHit }, null, 2),
+      JSON.stringify({ ...state, cooldownUntil: agentState.cooldownUntil, openTrades: agentState.openTrades, milestonesHit: agentState.milestonesHit, books: agentState.books }, null, 2),
     );
   } catch { /* best-effort */ }
 }
@@ -578,6 +601,15 @@ function fmtQty(def, qty) {
   return def.decimals > 0 ? qty.toFixed(def.decimals) : String(qty);
 }
 
+// LONG-book buys are fractional to 3dp (paper trading): one AAPL share
+// costs more than the $300 long book, so a whole-share long book could
+// only ever buy NVDA/ANT. A long position sells with its exact qty, so a
+// fractional long holding always sells in full.
+const LONG_QTY_DECIMALS = 3;
+function longQtyDef(def) {
+  return { ...def, decimals: LONG_QTY_DECIMALS };
+}
+
 // ---------------------------------------------------------------------------
 // Dashboard
 // ---------------------------------------------------------------------------
@@ -635,9 +667,9 @@ async function getWalletCash() {
  * insufficient balance / 400 insufficient holdings). A rejection is a
  * HARD STOP for the caller: no retry, no smaller trade, no success claim.
  */
-async function postTrade({ symbol, side, qty, price, reason }, llm) {
+async function postTrade({ symbol, side, qty, price, reason, book }, llm) {
   if (DRY_RUN) {
-    log(`  [dry-run] trade NOT posted: ${side} ${qty} ${symbol} @ $${price} — ${reason}`);
+    log(`  [dry-run] trade NOT posted: ${side} ${qty} ${symbol} @ $${price} (${(book || "short").toUpperCase()} book) — ${reason}`);
     return null;
   }
   try {
@@ -645,7 +677,7 @@ async function postTrade({ symbol, side, qty, price, reason }, llm) {
     // (llmAnalysis return); otherwise send nothing and the server
     // records the trade as rule-based, 0 tokens. Never fabricate
     // model/token numbers here.
-    const body = { symbol, side, qty, price, reason, tool: "execute_paper_trade" };
+    const body = { symbol, side, qty, price, reason, tool: "execute_paper_trade", book: book === "long" ? "long" : "short" };
     if (llm) {
       body.model = llm.model;
       body.promptTokens = llm.promptTokens;
@@ -741,24 +773,34 @@ async function llmAnalysis(quotes, holdings, newsDigest = "", toolDigest = "", m
 
 // ---------------------------------------------------------------------------
 // PICK-ONE decision — score all 5 symbols on the same rule, trade at most
-// one. Priority: (0) TAKE-LOSS — a holding at/below its recorded stop;
-// (1) TAKE-PROFIT — a holding up >= 3% vs avg cost, ranked by gain %;
-// (2) BUY — biggest dip >= 2% vs prev close. Every outcome logs the full
-// ranking so the pick — or the no-trade — is auditable. `stops` maps
-// symbol -> { stop, tradeId } from the open-trade records.
+// one. Two books, 70% short / 30% long. Priority: (0) TAKE-LOSS — a holding
+// at/below its recorded stop (either book); (1) TAKE-PROFIT — short holding
+// up >= 3%, long holding up >= 10%, biggest gain wins; (2) LONG TREND
+// BREAK — a long holding whose 1y trend score turned down (< 0);
+// (3) BUY SHORT — biggest dip >= 2%, all-in the SHORT book cash ($700);
+// (4) BUY LONG — strongest 1y uptrend (score >= 50), all-in the LONG book
+// cash ($300). A symbol held in one book is never bought in the other.
+// Every outcome logs the full ranking so the pick — or the no-trade — is
+// auditable. `stops` maps symbol -> { stop, tradeId, book } from the
+// open-trade records; `books` is { short: { cash }, long: { cash } };
+// `trendScores` maps symbol -> 1y trend score (-100..+100).
 // ---------------------------------------------------------------------------
 
-function decide(quotes, portfolio, stops = {}) {
+function decide(quotes, portfolio, stops = {}, books = null, trendScores = {}) {
   const holdings = {};
   for (const h of portfolio.holdings || []) holdings[h.symbol] = h;
-  const cash = portfolio.cash ?? 0;
+  const bookCash = {
+    short: books?.short && typeof books.short.cash === "number" ? books.short.cash : SHORT_CAPITAL,
+    long: books?.long && typeof books.long.cash === "number" ? books.long.cash : LONG_CAPITAL,
+  };
+  const bookOf = (symbol) => stops[symbol]?.book ?? holdings[symbol]?.book ?? null;
 
   // Score every quoted symbol once, in universe order.
   const scored = quotes.map((q) => {
     const holding = holdings[q.symbol] || null;
     const dipPct = ((q.price - q.prevClose) / q.prevClose) * 100;
     const gainPct = holding ? ((q.price - holding.avgPrice) / holding.avgPrice) * 100 : null;
-    return { q, def: symbolDef(q.symbol), dipPct, gainPct, holding, sourceNote: marketLabel(q) };
+    return { q, def: symbolDef(q.symbol), dipPct, gainPct, holding, book: bookOf(q.symbol), sourceNote: marketLabel(q) };
   });
   const fmtDip = (s) => `${s.q.symbol} ${s.dipPct >= 0 ? "+" : ""}${s.dipPct.toFixed(1)}% dip`;
   const fmtGain = (s) =>
@@ -779,6 +821,27 @@ function decide(quotes, portfolio, stops = {}) {
     .sort((a, b) => (a.q.price - stops[a.q.symbol].stop) - (b.q.price - stops[b.q.symbol].stop));
   if (stopCandidates.length > 0) {
     const s = stopCandidates[0];
+    const qdef = s.book === "long" ? longQtyDef(s.def) : s.def;
+    const qty = Math.max(minQty(qdef), roundQty(qdef, s.holding.qty));
+    const qtyStr = fmtQty(qdef, qty);
+    const stop = stops[s.q.symbol];
+    return {
+      symbol: s.q.symbol,
+      side: "SELL",
+      qty,
+      price: s.q.price,
+      book: s.book ?? "short",
+      exitKind: "take-loss",
+      reason:
+        `SELL ${qtyStr} ${s.q.symbol} @ $${s.q.price} — TAKE-LOSS (${(s.book ?? "short").toUpperCase()} book): price hit the stop $${stop.stop} set at entry $${stop.entry} (${stop.basis === "support" ? "just below support" : stop.basis === "long-5pct" ? "entry - 5% (long stop)" : "entry − 1.5× ATR"}) ` +
+        `— loss ${(s.gainPct !== null ? s.gainPct.toFixed(1) : "?")}% vs avg cost $${s.holding.avgPrice}, all-out. Others: ${others(s.q.symbol)}; price: ${s.sourceNote}`,
+      detail: `PICK: SELL ${s.q.symbol} (TAKE-LOSS at stop $${stop.stop}, ${(s.book ?? "short").toUpperCase()} book) — ${ranking}`,
+      ranking,
+    };
+  }
+
+  if (stopCandidates.length > 0) {
+    const s = stopCandidates[0];
     const qty = Math.max(minQty(s.def), roundQty(s.def, s.holding.qty));
     const qtyStr = fmtQty(s.def, qty);
     const stop = stops[s.q.symbol];
@@ -787,43 +850,74 @@ function decide(quotes, portfolio, stops = {}) {
       side: "SELL",
       qty,
       price: s.q.price,
+      book: s.book ?? "short",
       exitKind: "take-loss",
       reason:
-        `SELL ${qtyStr} ${s.q.symbol} @ $${s.q.price} — TAKE-LOSS: price hit the stop $${stop.stop} set at entry $${stop.entry} (${stop.basis === "support" ? "just below support" : "entry − 1.5× ATR"}) ` +
+        `SELL ${qtyStr} ${s.q.symbol} @ $${s.q.price} — TAKE-LOSS (${(s.book ?? "short").toUpperCase()} book): price hit the stop $${stop.stop} set at entry $${stop.entry} (${stop.basis === "support" ? "just below support" : stop.basis === "long-5pct" ? "entry - 5% (long stop)" : "entry − 1.5× ATR"}) ` +
         `— loss ${(s.gainPct !== null ? s.gainPct.toFixed(1) : "?")}% vs avg cost $${s.holding.avgPrice}, all-out. Others: ${others(s.q.symbol)}; price: ${s.sourceNote}`,
-      detail: `PICK: SELL ${s.q.symbol} (TAKE-LOSS at stop $${stop.stop}) — ${ranking}`,
+      detail: `PICK: SELL ${s.q.symbol} (TAKE-LOSS at stop $${stop.stop}, ${(s.book ?? "short").toUpperCase()} book) — ${ranking}`,
       ranking,
     };
   }
 
   // 1) TAKE-PROFIT — biggest gain among qualifying holdings wins.
+  // Short book: >= 3%. Long book: >= 10%.
   const sellCandidates = scored
-    .filter((s) => s.holding && s.gainPct >= SELL_GAIN_PCT)
+    .filter((s) => s.holding && s.gainPct >= (s.book === "long" ? LONG_TAKE_PROFIT_PCT : SELL_GAIN_PCT))
     .sort((a, b) => b.gainPct - a.gainPct);
   if (sellCandidates.length > 0) {
     const s = sellCandidates[0];
-    const qty = Math.max(minQty(s.def), roundQty(s.def, s.holding.qty));
-    const qtyStr = fmtQty(s.def, qty);
+    const qdef = s.book === "long" ? longQtyDef(s.def) : s.def;
+    const qty = Math.max(minQty(qdef), roundQty(qdef, s.holding.qty));
+    const qtyStr = fmtQty(qdef, qty);
+    const tpPct = s.book === "long" ? LONG_TAKE_PROFIT_PCT : SELL_GAIN_PCT;
     return {
       symbol: s.q.symbol,
       side: "SELL",
       qty,
       price: s.q.price,
+      book: s.book ?? "short",
       exitKind: "take-profit",
       reason:
         `SELL ${qtyStr} ${s.q.symbol} @ $${s.q.price} — picked: biggest gain +${s.gainPct.toFixed(1)}% vs avg cost $${s.holding.avgPrice} ` +
-        `(>=${SELL_GAIN_PCT}% take-profit rule, all-out — entire holding; SELL beats any BUY). Others: ${others(s.q.symbol)}; price: ${s.sourceNote}`,
-      detail: `PICK: SELL ${s.q.symbol} (biggest gain +${s.gainPct.toFixed(1)}%, SELL priority) — ${ranking}`,
+        `(>=${tpPct}% take-profit rule, ${(s.book ?? "short").toUpperCase()} book, all-out — entire holding; SELL beats any BUY). Others: ${others(s.q.symbol)}; price: ${s.sourceNote}`,
+      detail: `PICK: SELL ${s.q.symbol} (biggest gain +${s.gainPct.toFixed(1)}%, ${(s.book ?? "short").toUpperCase()} book, SELL priority) — ${ranking}`,
       ranking,
     };
   }
 
-  // 2) BUY — biggest dip among qualifying symbols, first affordable one.
+  // 2) LONG TREND BREAK — a long holding whose 1y trend turned down
+  // (score < 0) is sold even below its +10% target; the long thesis is gone.
+  const trendBreak = scored
+    .filter((s) => s.holding && s.book === "long" && typeof trendScores[s.q.symbol] === "number" && trendScores[s.q.symbol] < LONG_TREND_EXIT)
+    .sort((a, b) => trendScores[a.q.symbol] - trendScores[b.q.symbol]);
+  if (trendBreak.length > 0) {
+    const s = trendBreak[0];
+    const qdef = longQtyDef(s.def);
+    const qty = Math.max(minQty(qdef), roundQty(qdef, s.holding.qty));
+    const qtyStr = fmtQty(qdef, qty);
+    return {
+      symbol: s.q.symbol,
+      side: "SELL",
+      qty,
+      price: s.q.price,
+      book: "long",
+      exitKind: "trend-break",
+      reason:
+        `SELL ${qtyStr} ${s.q.symbol} @ $${s.q.price} — TREND BREAK (LONG book): 1y trend score ${trendScores[s.q.symbol]} turned down (< ${LONG_TREND_EXIT}), the long thesis is gone — all-out. Gain ${(s.gainPct !== null ? s.gainPct.toFixed(1) : "?")}% vs avg cost $${s.holding.avgPrice}. Others: ${others(s.q.symbol)}; price: ${s.sourceNote}`,
+      detail: `PICK: SELL ${s.q.symbol} (TREND BREAK, LONG book, 1y trend ${trendScores[s.q.symbol]}) — ${ranking}`,
+      ranking,
+    };
+  }
+
+  // 3) BUY SHORT — biggest dip among qualifying symbols, first affordable
+  // one. All-in the SHORT book cash ($700). Never buys a symbol already
+  // held in either book.
   const buyCandidates = scored
-    .filter((s) => s.dipPct <= -BUY_DIP_PCT)
+    .filter((s) => !s.holding && s.dipPct <= -BUY_DIP_PCT)
     .sort((a, b) => a.dipPct - b.dipPct);
   for (const s of buyCandidates) {
-    const affordable = roundQty(s.def, cash / s.q.price);
+    const affordable = roundQty(s.def, bookCash.short / s.q.price);
     if (affordable < minQty(s.def)) continue; // cannot afford even 1 share — try the next candidate
     const qtyStr = fmtQty(s.def, affordable);
     return {
@@ -831,30 +925,62 @@ function decide(quotes, portfolio, stops = {}) {
       side: "BUY",
       qty: affordable,
       price: s.q.price,
+      book: "short",
       reason:
         `BUY ${qtyStr} ${s.q.symbol} @ $${s.q.price} — picked: biggest dip ${s.dipPct.toFixed(1)}% vs prev close $${s.q.prevClose} ` +
-        `(>=${BUY_DIP_PCT}% mean-reversion rule, all-in — full cash $${cash.toFixed(2)}). Others: ${others(s.q.symbol)}; price: ${s.sourceNote}`,
-      detail: `PICK: BUY ${s.q.symbol} (biggest dip ${s.dipPct.toFixed(1)}%) — ${ranking}`,
+        `(>=${BUY_DIP_PCT}% mean-reversion rule, SHORT book, all-in — full short cash $${bookCash.short.toFixed(2)} of $700). Others: ${others(s.q.symbol)}; price: ${s.sourceNote}`,
+      detail: `PICK: BUY ${s.q.symbol} (biggest dip ${s.dipPct.toFixed(1)}%, SHORT book) — ${ranking}`,
+      ranking,
+    };
+  }
+
+  // 4) BUY LONG — strongest 1y uptrend (score >= 50), all-in the LONG book
+  // cash ($300). One long position at a time; never buys a symbol already
+  // held in either book. Fixed stop entry - 5%, target entry + 10%.
+  const longCandidates = scored
+    .filter((s) => !s.holding && typeof trendScores[s.q.symbol] === "number" && trendScores[s.q.symbol] >= LONG_TREND_MIN)
+    .sort((a, b) => trendScores[b.q.symbol] - trendScores[a.q.symbol]);
+  for (const s of longCandidates) {
+    const qdef = longQtyDef(s.def);
+    const affordable = roundQty(qdef, bookCash.long / s.q.price);
+    if (affordable < minQty(qdef)) continue;
+    const qtyStr = fmtQty(qdef, affordable);
+    const stop = +(s.q.price * (1 - LONG_STOP_PCT / 100)).toFixed(2);
+    const target = +(s.q.price * (1 + LONG_TAKE_PROFIT_PCT / 100)).toFixed(2);
+    return {
+      symbol: s.q.symbol,
+      side: "BUY",
+      qty: affordable,
+      price: s.q.price,
+      book: "long",
+      stop,
+      target,
+      reason:
+        `BUY ${qtyStr} ${s.q.symbol} @ $${s.q.price} — picked: strongest 1y uptrend (score ${trendScores[s.q.symbol]} >= ${LONG_TREND_MIN}), ` +
+        `LONG book, all-in — full long cash $${bookCash.long.toFixed(2)} of $300. Stop $${stop} (entry - ${LONG_STOP_PCT}%), target $${target} (entry + ${LONG_TAKE_PROFIT_PCT}%). Others: ${others(s.q.symbol)}; price: ${s.sourceNote}`,
+      detail: `PICK: BUY ${s.q.symbol} (strongest 1y trend ${trendScores[s.q.symbol]}, LONG book) — ${ranking}`,
       ranking,
     };
   }
   if (buyCandidates.length > 0) {
     return {
       noTrade: true,
-      detail: `No trade — best BUY candidate ${buyCandidates[0].q.symbol} at ${buyCandidates[0].dipPct.toFixed(1)}% dip but cannot afford even the minimum qty (cash $${cash}) — ${ranking}`,
+      detail: `No trade — best BUY candidate ${buyCandidates[0].q.symbol} at ${buyCandidates[0].dipPct.toFixed(1)}% dip but cannot afford even the minimum qty (short cash $${bookCash.short.toFixed(2)}) — ${ranking}`,
       ranking,
     };
   }
 
-  // 3) Nothing qualified.
+  // 5) Nothing qualified.
   const bestBuy = [...scored].sort((a, b) => a.dipPct - b.dipPct)[0];
   const held = scored.filter((s) => s.gainPct !== null);
   const bestSell = held.length ? held.sort((a, b) => b.gainPct - a.gainPct)[0] : null;
+  const bestTrend = [...scored].sort((a, b) => (trendScores[b.q.symbol] ?? -101) - (trendScores[a.q.symbol] ?? -101))[0];
   return {
     noTrade: true,
     detail:
       `No trade — best BUY candidate ${bestBuy.q.symbol} at ${bestBuy.dipPct.toFixed(1)}% dip (<${BUY_DIP_PCT}%), ` +
-      `best SELL candidate ${bestSell ? `${bestSell.q.symbol} at +${bestSell.gainPct.toFixed(1)}% gain (<${SELL_GAIN_PCT}%)` : "none (no holdings in the 5-symbol universe)"} — ${ranking}`,
+      `best SELL candidate ${bestSell ? `${bestSell.q.symbol} at +${bestSell.gainPct.toFixed(1)}% gain (<${bestSell.book === "long" ? LONG_TAKE_PROFIT_PCT : SELL_GAIN_PCT}%)` : "none (no holdings in the 5-symbol universe)"}, ` +
+      `best LONG candidate ${bestTrend.q.symbol} at 1y trend ${trendScores[bestTrend.q.symbol] ?? "n/a"} (<${LONG_TREND_MIN}) — short cash $${bookCash.short.toFixed(2)}, long cash $${bookCash.long.toFixed(2)} — ${ranking}`,
     ranking,
   };
 }
@@ -1111,13 +1237,29 @@ async function runCycle(n) {
   }).join("\n");
 
   // DECIDE — the rule reads the quotes + the open-trade stops.
+  // WIPE-RECOVERY: a dashboard redeploy/restart reseeds the wallet to
+  // $1,000 with 0 holdings, but the agent's own state still remembers its
+  // open trades. If the dashboard says "no holdings, full $1,000" while
+  // the agent remembers open trades, the book was wiped — clear the stale
+  // open trades and reset both books to $700/$300 instead of trying to
+  // sell holdings the dashboard no longer has (which the wallet would
+  // reject with HTTP 400).
+  if ((portfolio.holdings || []).length === 0 && (wallet.balance ?? 0) >= 999.99 && Object.keys(agentState.openTrades).length > 0) {
+    log(`  BOOK WIPED on the dashboard (holdings 0, wallet back to $${wallet.balance}) — clearing ${Object.keys(agentState.openTrades).length} stale open trade(s), resetting books to SHORT $700 / LONG $300`);
+    agentState.openTrades = {};
+    agentState.books = { short: { cash: SHORT_CAPITAL }, long: { cash: LONG_CAPITAL } };
+  }
   const holdings = {};
   for (const h of portfolio.holdings || []) holdings[h.symbol] = h;
   const stops = {};
   for (const [sym, t] of Object.entries(agentState.openTrades)) {
     if (typeof t.stop === "number") stops[sym] = t;
   }
-  const decision = decide(quotes, portfolio, stops);
+  const trendScores = {};
+  for (const [sym, o] of Object.entries(toolObs)) {
+    if (o.trend && o.trend.ok && typeof o.trend.score === "number") trendScores[sym] = o.trend.score;
+  }
+  const decision = decide(quotes, portfolio, stops, agentState.books, trendScores);
 
   // Deep multi-timeframe look at the picked symbol (or the best candidate
   // when there is no trade) — the agent "sees" the chart across timeframes.
@@ -1183,10 +1325,22 @@ async function runCycle(n) {
     return;
   }
 
-  // Pre-trade gate for a BUY: stop-loss risk check (hard block) + R:R.
+  // Pre-trade gate for a SHORT BUY: stop-loss risk check (hard block) +
+  // R:R, measured against the SHORT book cash ($700), not the whole wallet.
+  // A LONG BUY has no gate — its stop is fixed at entry - 5% and its
+  // target at entry + 10%, so the most it can lose is 5% of $300 ($15).
   let gate = null;
-  if (decision.side === "BUY") {
-    gate = preTradeGate(decision, toolObs, wallet.balance);
+  if (decision.side === "BUY" && decision.book === "long") {
+    gate = {
+      ok: true,
+      stop: { stop: decision.stop, basis: "long-5pct", atr: null },
+      target: decision.target,
+      note: `long stop $${decision.stop} (entry - ${LONG_STOP_PCT}%), target $${decision.target} (entry + ${LONG_TAKE_PROFIT_PCT}%) — max loss $${(LONG_CAPITAL * LONG_STOP_PCT / 100).toFixed(2)}`,
+    };
+    log(`  gate ${decision.symbol}: ${gate.note}`);
+    decision.reason += ` Tools: ${gate.note}.`;
+  } else if (decision.side === "BUY") {
+    gate = preTradeGate(decision, toolObs, agentState.books.short.cash);
     if (!gate.ok) {
       log(`  GATE BLOCKED the BUY: ${gate.note} — no trade this cycle`);
       await postActivity({
@@ -1252,6 +1406,15 @@ async function runCycle(n) {
     exitKind: decision.exitKind ?? null,
   };
   writeTradeDir(trade, tradeInfo);
+  // Book cash: a BUY spends its own book's cash, a SELL returns the
+  // proceeds to the book the position belonged to. The two books always
+  // add up to the wallet balance.
+  const tradeBook = decision.side === "BUY" ? (decision.book ?? "short") : (agentState.openTrades[trade.symbol]?.book ?? decision.book ?? "short");
+  if (decision.side === "BUY") {
+    agentState.books[tradeBook].cash = Math.max(0, +(agentState.books[tradeBook].cash - trade.totalUsd).toFixed(2));
+  } else {
+    agentState.books[tradeBook].cash = +(agentState.books[tradeBook].cash + trade.totalUsd).toFixed(2);
+  }
   if (decision.side === "BUY") {
     agentState.openTrades[trade.symbol] = {
       tradeId: trade.id,
@@ -1261,15 +1424,16 @@ async function runCycle(n) {
       basis: gate?.stop?.basis ?? null,
       atr: gate?.stop?.atr ?? null,
       target: tradeInfo.target,
+      book: tradeBook,
     };
-    log(`  open trade recorded: ${trade.symbol} ${trade.qty} @ $${trade.price}, stop $${tradeInfo.stop ?? "n/a"}, target $${tradeInfo.target ?? "n/a"}`);
+    log(`  open trade recorded: ${trade.symbol} ${trade.qty} @ $${trade.price} (${tradeBook.toUpperCase()} book), stop $${tradeInfo.stop ?? "n/a"}, target $${tradeInfo.target ?? "n/a"} — ${tradeBook} cash now $${agentState.books[tradeBook].cash}`);
   } else {
     // SELL — close the matching BUY folder with the exit + realised P&L.
     const open = agentState.openTrades[trade.symbol];
     if (open) {
       const realisedUsd = trade.totalUsd - open.qty * open.entry;
       closeTradeDir(open, { ...trade, exitKind: decision.exitKind, reason: decision.reason }, realisedUsd);
-      log(`  trade ${open.tradeId} closed (${decision.exitKind || "sell"}): realised P&L $${realisedUsd.toFixed(2)}`);
+      log(`  trade ${open.tradeId} closed (${decision.exitKind || "sell"}, ${(open.book ?? tradeBook).toUpperCase()} book): realised P&L $${realisedUsd.toFixed(2)} — ${tradeBook} cash now $${agentState.books[tradeBook].cash}`);
       delete agentState.openTrades[trade.symbol];
     }
   }
@@ -1303,7 +1467,7 @@ async function main() {
   loadAgentState();
   log(`Trade Sprite agent v2 starting — dashboard ${DASHBOARD_URL}, interval ${INTERVAL_MS}ms, dry-run=${DRY_RUN}, once=${ONCE}`);
   log(`MISSION: ${MISSION} Targets: ${MISSION_TARGETS.map((t) => "$" + t.toLocaleString()).join(" → ")} | Next: ${nextMilestone() ? "$" + nextMilestone().toLocaleString() : "all reached"} | Hit so far: ${agentState.milestonesHit.map((t) => "$" + t.toLocaleString()).join(", ") || "none"}`);
-  log(`Symbols (PICK-ONE): ${SYMBOLS.map((s) => s.symbol).join(", ")} — score all 5 each cycle, trade at most 1 | TAKE-LOSS at stop (entry - 1.5x ATR) | SELL gain >= ${SELL_GAIN_PCT}% (priority, ALL-OUT) | BUY dip >= ${BUY_DIP_PCT}% (biggest dip, ALL-IN full WALLET cash) | no per-trade cap | cash = wallet balance ($1,000 start)`);
+  log(`Symbols (PICK-ONE): ${SYMBOLS.map((s) => s.symbol).join(", ")} — score all 5 each cycle, trade at most 1 | Books: SHORT 70% ($700) dip >= ${BUY_DIP_PCT}% buy, sell +${SELL_GAIN_PCT}% / stop | LONG 30% ($300) strongest 1y trend >= ${LONG_TREND_MIN}, sell +${LONG_TAKE_PROFIT_PCT}% / stop -${LONG_STOP_PCT}% / trend break | cash = wallet balance ($1,000 start)`);
   log(`Price source: ${process.env.FINNHUB_API_KEY ? "Finnhub (key set)" : "Yahoo Finance (no key)"} | LLM analysis: ${process.env.OPENROUTER_API_KEY ? "OpenRouter (key set)" : "OFF — rule-based, 0 tokens"}`);
   log(`News: ${FIRECRAWL_API_KEY ? "Firecrawl (key set, 30-min cache per symbol)" : "OFF — no FIRECRAWL_API_KEY"} | Work dir: ${WORK_DIR} (cycles.jsonl, decisions.jsonl, state.json, news/, trades/, context.md) | Full Data API: GET /api/agent/state | Tools: ${Tools.TOOLS.map((t) => t.name).join(", ")}`);
   log(`Wakeup: sleep ${SLEEP_AFTER_TRADE_MS / 1000}s after each trade, wake with "5 min completed" | Open trades on disk: ${Object.keys(agentState.openTrades).join(", ") || "none"}${agentState.cooldownUntil ? ` | sleeping until ${new Date(agentState.cooldownUntil).toISOString()}` : ""}`);
