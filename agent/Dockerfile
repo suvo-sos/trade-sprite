@@ -3,5 +3,7 @@
 # (DASHBOARD_URL env). Paper trading only, no real money.
 FROM node:24-slim
 WORKDIR /app
-COPY package.json index.js ./
+# NOTE: flyctl builds from the repo root (the --config flag does not
+# change the build context), so paths here are repo-root relative.
+COPY agent/package.json agent/index.js ./
 CMD ["node", "index.js"]
