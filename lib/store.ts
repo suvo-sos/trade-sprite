@@ -10,7 +10,7 @@ export interface Price {
   symbol: string;
   name: string;
   currency: "USD" | "INR";
-  /** INR per USD, only used when currency === "INR" (RELIANCE.NS / TCS.NS). */
+  /** INR per USD, only used when currency === "INR". */
   fx: number;
   /** Price in native currency. */
   price: number;
@@ -118,8 +118,6 @@ export function seedDb(): Db {
       priceRow("ANT", "Anthropic", "USD", 91.88, 82.79),
       priceRow("GLD", "SPDR Gold Shares", "USD", 334.4, 327.45),
       priceRow("MSFT", "Microsoft Corp.", "USD", 492.85, 489.93),
-      priceRow("RELIANCE.NS", "Reliance Industries", "INR", 1382.6, 1396.2),
-      priceRow("TCS.NS", "Tata Consultancy", "INR", 2572.5, 2640.3),
     ],
     trades: [],
     activity: [],

@@ -23,7 +23,7 @@ const fmtPrice = (n: number, cur: string) => (cur === "INR" ? "₹" : "$") + n.t
 const fmtTime = (iso: string) => new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 const pct = (n: number) => (n >= 0 ? "+" : "") + n.toFixed(2) + "%";
 
-const CHART_SYMBOLS = ["BTC-USD", "AAPL", "NVDA", "TSLA", "ANT", "GLD", "MSFT", "RELIANCE.NS", "TCS.NS"];
+const CHART_SYMBOLS = ["BTC-USD", "AAPL", "NVDA", "TSLA", "ANT", "GLD", "MSFT"];
 
 export default function Home() {
   const [prices, setPrices] = useState<Price[]>([]);
@@ -262,7 +262,7 @@ export default function Home() {
           <div className="modal-card" role="dialog" aria-modal="true" aria-label="About Trade Sprite" onClick={(e) => e.stopPropagation()}>
             <button className="modal-close" onClick={() => setShowHelp(false)} aria-label="Close">×</button>
             <h3>About Trade Sprite</h3>
-            <p>A paper-trading stock agent that lives on a Fly Sprite. It watches Bitcoin + US stocks, decides on prices, and places paper trades only. Prices are real Yahoo Finance data: Bitcoin is live (24/7); US + Indian stock prices here are the real Friday 27 Nov 2026 closes (replay — markets closed Sun 29 Nov 2026), not live market data, and nothing here is investment advice.</p>
+            <p>A paper-trading stock agent that lives on a Fly Sprite. It watches Bitcoin + US stocks, decides on prices, and places paper trades only. Prices are real Yahoo Finance data: Bitcoin is live (24/7); US stock prices here are the real Friday 27 Nov 2026 closes (replay — markets closed Sun 29 Nov 2026), not live market data, and nothing here is investment advice.</p>
           </div>
         </div>
       )}

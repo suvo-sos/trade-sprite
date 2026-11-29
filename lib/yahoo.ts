@@ -3,10 +3,9 @@
  *
  * Honesty rules:
  * - BTC-USD trades 24/7: intraday 5-minute candles are LIVE while the
- *   market is running. US + Indian equities are CLOSED on Sun 29 Nov
+ *   market is running. US equities are CLOSED on Sun 29 Nov
  *   2026, so their "price" is the real Friday 27 Nov 2026 close, and
- *   every label must say replay, never live. Indian prices are real
- *   Yahoo closes too (RELIANCE.NS / TCS.NS) — NOT simulated.
+ *   every label must say replay, never live.
  * - Prev close comes from the previous completed daily candle
  *   (closes[-2]), because Yahoo's meta.chartPreviousClose is
  *   inconsistent with the candles (same finding as agent/index.js).
@@ -76,8 +75,6 @@ export const YAHOO_SYMBOLS = [
   "ANT",
   "GLD",
   "MSFT",
-  "RELIANCE.NS",
-  "TCS.NS",
 ] as const;
 
 const UA = { "User-Agent": "TradeSprite-Dashboard/1.0 (paper trading)" };
@@ -144,7 +141,7 @@ async function fetchSymbol(symbol: string): Promise<RealPrice> {
       stale: false,
     };
   }
-  // Equities / ETF / Indian stocks: real daily candles, 1 month of history.
+  // Equities / ETF: real daily candles, 1 month of history.
   const result = await fetchYahoo(symbol, "1mo", "1d");
   const candles = candlesFrom(result);
   if (candles.length < 2) throw new Error(`${symbol}: not enough daily candles`);

@@ -9,6 +9,6 @@ export async function GET() {
   return NextResponse.json({
     ...computePortfolio(db),
     asOf: new Date().toISOString(),
-    priceSource: "yahoo-finance (real closes; BTC live, US/Indian Friday 27 Nov close replay)",
+    priceSource: "yahoo-finance (real closes; BTC live, US Friday 27 Nov close replay)",
   });
 }

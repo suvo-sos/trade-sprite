@@ -9,7 +9,7 @@ export const runtime = "nodejs";
  * REAL prices from Yahoo Finance (lib/yahoo.ts, server-side, 60s cache).
  *
  * - No query params: all symbols, default view — BTC-USD live 5-minute
- *   intraday candles (trades 24/7); US + Indian equities real daily
+ *   intraday candles (trades 24/7); US equities real daily
  *   candles, last candle the Friday 27 Nov 2026 close (market closed
  *   Sun 29 Nov) — labelled "replay", never live.
  * - ?symbol=X&timeframe=1m|5m|10m|1h|1y: real Yahoo candles for that
@@ -97,6 +97,6 @@ export async function GET(req: Request) {
     asOf: new Date(fetchedAt).toISOString(),
     source: "yahoo-finance",
     failedSymbols: failed,
-    note: "Real Yahoo Finance prices. BTC-USD is live (5-min intraday, trades 24/7); US + Indian equities are the real Friday 27 Nov 2026 close (market closed Sun 29 Nov) — replay, not live. Stale rows are labelled stale, never invented.",
+    note: "Real Yahoo Finance prices. BTC-USD is live (5-min intraday, trades 24/7); US equities are the real Friday 27 Nov 2026 close (market closed Sun 29 Nov) — replay, not live. Stale rows are labelled stale, never invented.",
   });
 }

@@ -28,8 +28,8 @@ Node 24 / npm 10.9.4 on this VM. No auth, no API keys, no external services.
 - **Portfolio cards** — Cash, Invested, Total Value, Total P&L ($ and %),
   Day P&L. Computed from trades + current prices, so cash + holdings always
   equals total value.
-- **Watchlist** — BTC-USD, AAPL, NVDA, TSLA, ANT, GLD, MSFT (USD) and RELIANCE.NS, TCS.NS (INR,
-  converted at ₹88.5/$ for portfolio maths). Simulated price ticks every few
+- **Watchlist** — BTC-USD, AAPL, NVDA, TSLA, ANT, GLD, MSFT (USD).
+  Simulated price ticks every few
   seconds, with change % and a sparkline.
 - **Price chart** — pick a symbol (BTC-USD, AAPL, NVDA, TSLA, ANT, GLD, MSFT, …)
   for an SVG line/area chart of its real `history` from `/api/prices`, with a
