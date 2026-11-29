@@ -6,6 +6,18 @@
 app = 'trade-sprite'
 primary_region = 'sin'
 
+# Persistent data — the live book (data/db.json + data/wallet.json) lives
+# on a Fly volume, not in the container image, so deploys and restarts
+# stop wiping trade/activity/wallet history. Volume: trade_sprite_data
+# (vol_4y8k1o2l9d237n3r, 1GB, sin). First boot on an empty volume seeds
+# the clean $1,000 state via seedDb()/seedWallet().
+[env]
+  DATA_DIR = "/data"
+
+[[mounts]]
+  source = "trade_sprite_data"
+  destination = "/data"
+
 [build]
 [http_service]
   internal_port = 3000

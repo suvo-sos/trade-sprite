@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
+import { DATA_DIR } from "./dataDir";
 
 // ---------------------------------------------------------------------------
 // Virtual wallet book — $1,000 starting balance, tamper-evident ledger.
@@ -61,7 +62,7 @@ export interface Wallet {
   entries: WalletEntry[];
 }
 
-const WALLET_PATH = path.join(process.cwd(), "data", "wallet.json");
+const WALLET_PATH = path.join(DATA_DIR, "wallet.json");
 
 function round2(n: number): number {
   return +n.toFixed(2);

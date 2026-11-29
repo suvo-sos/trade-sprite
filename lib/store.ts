@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { DATA_DIR } from "./dataDir";
 
 // ---------------------------------------------------------------------------
 // Types — these are the exact shapes the agent must POST later (see README).
@@ -70,7 +71,7 @@ export interface Db {
   lastSimTradeAt: string;
 }
 
-const DB_PATH = path.join(process.cwd(), "data", "db.json");
+const DB_PATH = path.join(DATA_DIR, "db.json");
 export const FX_INR = 88.5;
 
 function historyFor(price: number, prevClose: number): number[] {
