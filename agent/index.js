@@ -109,8 +109,12 @@
  *   This agent is RULE-BASED. No LLM is called unless OPENROUTER_API_KEY is
  *   set. Without a key, every activity entry is logged with 0 tokens and
  *   model "rule-based (no LLM)" — token counts are never fabricated. With a
- *   key, the analysis step calls OpenRouter and logs the REAL usage returned
- *   by the API; the trade decision itself is still the rule above.
+ *   key, the analysis step calls OpenRouter on the FREE router
+ *   (openrouter/free — auto-picks a free model, $0) and logs the REAL usage
+ *   returned by the API, including the model that actually served the call;
+ *   the trade decision itself is still the rule above. The LLM only runs
+ *   when the rule has a real trade candidate, so the free allowance is not
+ *   burned on the ~1,400 empty no-trade cycles a day.
  *
  * Usage:
  *   node agent/index.js [--once] [--dry-run] [--interval-ms 60000]
@@ -121,7 +125,9 @@
  *      DRY_RUN=1
  *      FINNHUB_API_KEY (optional — use Finnhub instead of Yahoo)
  *      OPENROUTER_API_KEY (optional — LLM analysis; off by default)
- *      OPENROUTER_MODEL (default openai/gpt-4o-mini)
+ *      OPENROUTER_MODEL (default openrouter/free — the Free Models Router,
+ *        auto-picks a free model, $0; note openrouter/auto is NOT free, it
+ *        routes to paid models and bills at their rate)
  *      BUY_DIP_PCT (default 2) / SELL_GAIN_PCT (default 3)
  *      SLEEP_AFTER_TRADE_MS (default 300000 = 5 min)
  *   No per-trade cap: a BUY uses ALL available cash (see decide()).
@@ -679,7 +685,7 @@ async function postActivity({ tool, model, promptTokens, completionTokens, laten
 async function llmAnalysis(quotes, holdings, newsDigest = "", toolDigest = "", missionLine = "") {
   const key = process.env.OPENROUTER_API_KEY;
   if (!key) return null;
-  const model = process.env.OPENROUTER_MODEL || "openai/gpt-4o-mini";
+  const model = process.env.OPENROUTER_MODEL || "openrouter/free";
   try {
     const lines = quotes.map((q) => {
       const h = holdings[q.symbol];
@@ -707,8 +713,11 @@ async function llmAnalysis(quotes, holdings, newsDigest = "", toolDigest = "", m
       }),
     });
     const usage = data?.usage || {};
+    // The Free Router picks a different free model per call; report the
+    // model that actually served this request, not the router slug.
+    const servedModel = data?.model || model;
     return {
-      model: `${model} (via OpenRouter)`,
+      model: `${servedModel} (via OpenRouter)`,
       promptTokens: usage.prompt_tokens || 0,
       completionTokens: usage.completion_tokens || 0,
       text: data?.choices?.[0]?.message?.content?.trim().slice(0, 300) || "",
@@ -1108,7 +1117,9 @@ async function runCycle(n) {
   if (lookSymbol) chartSig = await deepChartLook(lookSymbol);
 
   // Optional LLM analysis (advisory; decision stays with the rule).
-  const llm = await llmAnalysis(quotes, holdings, newsDigest, toolDigest, missionLine);
+  // Only runs when the rule has a real trade candidate — the free router
+  // is rate-limited, so empty no-trade cycles stay rule-only at 0 tokens.
+  const llm = decision.noTrade ? null : await llmAnalysis(quotes, holdings, newsDigest, toolDigest, missionLine);
   await postActivity({
     tool: "analyze_stock",
     model: llm ? llm.model : RULE_MODEL,
