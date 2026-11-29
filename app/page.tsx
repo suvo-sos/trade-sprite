@@ -5,6 +5,8 @@ import { Card, CardHeader, CardTitle } from "../components/ui/card";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import TradingChart from "../components/TradingChart";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { RobotIcon, AiBrainIcon, TimerIcon, HistoryIcon, RefreshIcon, TargetIcon, TradeUpIcon, WrenchIcon, CpuIcon, Cash01Icon, LayersIcon, TrendingUpIcon, TrendingDownIcon, ReceiptIcon, GaugeIcon, ArrowDownLeft, ArrowUpRight, HashIcon, BanknoteIcon, ActivityIcon, SearchIcon, ChartCandlestickIcon, DatabaseIcon, ZapIcon, CheckmarkBadge01Icon } from "@hugeicons/core-free-icons";
 
 interface ChartCandle { time: number; open: number; high: number; low: number; close: number; }
 interface Price { symbol: string; name: string; currency: "USD" | "INR"; fx: number; price: number; prevClose: number; history: number[]; historyTimes?: number[]; candles?: ChartCandle[]; source?: "live" | "replay"; historyKind?: "intraday-5m" | "daily"; asOf?: string; stale?: boolean; priceUsd: number; changePct: number; }
@@ -133,7 +135,6 @@ export default function Home() {
     : undefined;
 
   const promptShare = tokens && tokens.totalTokens ? (tokens.totalPrompt / tokens.totalTokens) * 100 : 0;
-  const latestTrade = trades[trades.length - 1];
   // Full trade list, latest first (the old "Recent trades" block is gone —
   // this list replaces it, so no trade appears twice).
   const tradesDesc = trades.slice().reverse();
@@ -160,6 +161,10 @@ export default function Home() {
   const lastAnalysis = agentActivity.find((a) => a.tool === "analyze_stock") ?? null;
 
   const agentModelLabel = agentActivity.find((a) => a.model.includes("(via OpenRouter)"))?.model ?? "rule-based (no LLM)";
+  const agentModelShort = agentModelLabel.includes("(via OpenRouter)")
+    ? agentModelLabel.replace(" (via OpenRouter)", "").replace(/^[^/]+\//, "")
+    : "rule-based";
+  const TOOL_ICONS: Record<string, typeof SearchIcon> = { get_quote: SearchIcon, analyze_stock: ChartCandlestickIcon, execute_paper_trade: TradeUpIcon, log_to_github: DatabaseIcon, post_to_slack: ZapIcon };
   // --- Agent chat feed (read-only, newest at the bottom) ---
   const chatFeedRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -301,37 +306,35 @@ export default function Home() {
                 ))}
                 {chatMessages.length === 0 && <div className="sub">No agent activity logged yet — the agent has not run a live cycle since the last deploy.</div>}
               </div>
-              <div className="sub">Read-only — there is no message box here. You cannot send messages to the agent; this chat only shows what the agent actually did, tool by tool.</div>
+              <div className="sub">Read-only · no message box.</div>
             </Card>
           </>)}
 
           {view === "stats" && (<>
-            {/* Agent stats — status, model, cycles, tool calls (moved here
-                from the Agent view; the Agent view keeps only the chat). */}
+            {/* Agent stats — icon tiles, no paragraphs. */}
             <Card>
               <CardHeader>
                 <CardTitle>Agent stats</CardTitle>
                 {agentLive ? <Badge variant="accent">● LIVE</Badge> : <Badge variant="danger">■ STOPPED</Badge>}
               </CardHeader>
-              <div className="sub" style={{ marginTop: 0 }}>
-                {agentLive
-                  ? "Rule-based agent running right now — one cycle every 60s, picks one of 5 symbols, all-in with the $1,000 wallet."
-                  : "The agent machine is currently stopped (Fly trial limit), so it is not trading right now — the chat in the Agent view shows the last real cycles, not a live feed."}
+              <div className="stat-grid">
+                <div className="stat-tile"><HugeiconsIcon icon={RobotIcon} size={20} strokeWidth={1.8} /><div className="stat-value" style={{ color: agentLive ? "var(--success)" : "var(--destructive)" }}>{agentLive ? "LIVE" : "STOPPED"}</div><div className="stat-label">Status</div></div>
+                <div className="stat-tile"><HugeiconsIcon icon={AiBrainIcon} size={20} strokeWidth={1.8} /><div className="stat-value stat-value-sm">{agentModelShort}</div><div className="stat-label">Model</div></div>
+                <div className="stat-tile"><HugeiconsIcon icon={TimerIcon} size={20} strokeWidth={1.8} /><div className="stat-value">60s</div><div className="stat-label">Loop</div></div>
+                <div className="stat-tile"><HugeiconsIcon icon={HistoryIcon} size={20} strokeWidth={1.8} /><div className="stat-value stat-value-sm">{lastAgentCycle ?? "—"}</div><div className="stat-label">Last cycle</div></div>
+                <div className="stat-tile"><HugeiconsIcon icon={RefreshIcon} size={20} strokeWidth={1.8} /><div className="stat-value">{agentActivity.filter((a) => a.tool === "analyze_stock").length}</div><div className="stat-label">Cycles</div></div>
+                <div className="stat-tile"><HugeiconsIcon icon={TargetIcon} size={20} strokeWidth={1.8} /><div className="stat-value">{agentPick ? `${agentPickKind} ${agentPick}` : "—"}</div><div className="stat-label">Pick</div></div>
+                <div className="stat-tile"><HugeiconsIcon icon={TradeUpIcon} size={20} strokeWidth={1.8} /><div className="stat-value">{agentTrades.length}</div><div className="stat-label">Trades</div></div>
+                <div className="stat-tile"><HugeiconsIcon icon={WrenchIcon} size={20} strokeWidth={1.8} /><div className="stat-value">{agentActivity.length}</div><div className="stat-label">Tool calls</div></div>
+                <div className="stat-tile"><HugeiconsIcon icon={CpuIcon} size={20} strokeWidth={1.8} /><div className="stat-value">0</div><div className="stat-label">Tokens / cycle</div></div>
               </div>
-              <div style={{ marginTop: 12 }}>
-                <div className="kv"><span className="k">Model</span><span className="v mono">{agentModelLabel}</span></div>
-                <div className="kv"><span className="k">Tokens / cycle</span><span className="v mono">0 (rule-based)</span></div>
-                <div className="kv"><span className="k">Loop</span><span className="v mono">every 60s</span></div>
-                <div className="kv"><span className="k">Last real cycle</span><span className="v mono">{lastAgentCycle ?? "no live cycle yet"}</span></div>
-                <div className="kv"><span className="k">Cycles run</span><span className="v mono">{agentActivity.filter((a) => a.tool === "analyze_stock").length}</span></div>
-                <div className="kv"><span className="k">Current pick</span><span className="v mono">{agentPick ? `${agentPickKind} ${agentPick}` : "none — no rule met"}</span></div>
-                <div className="kv"><span className="k">Agent trades (real)</span><span className="v mono">{agentTrades.length}</span></div>
-                <div className="kv"><span className="k">Agent tool calls (real)</span><span className="v mono">{agentActivity.length}</span></div>
-                {tokens && Object.entries(tokens.byTool).sort((a, b) => b[1].calls - a[1].calls).map(([tool, v]) => (
-                  <div key={tool} className="kv"><span className="k">{tool}</span><span className="v mono">×{v.calls} calls</span></div>
-                ))}
-              </div>
-              <div className="sub">Rule: score all 5 symbols each cycle — SELL first if a holding is up ≥3% vs its average cost (biggest gain wins), else BUY the biggest dip ≥2% vs prev close. At most 1 trade per cycle, all-in buy, all-out sell. The LLM (OpenRouter free model) is advisory only — the rule decides.</div>
+              {tokens && Object.keys(tokens.byTool).length > 0 && (
+                <div className="stat-chips">
+                  {Object.entries(tokens.byTool).sort((a, b) => b[1].calls - a[1].calls).map(([tool, v]) => (
+                    <span key={tool} className="stat-chip"><HugeiconsIcon icon={TOOL_ICONS[tool] ?? WrenchIcon} size={14} strokeWidth={1.8} />{tool} ×{v.calls}</span>
+                  ))}
+                </div>
+              )}
             </Card>
 
             {/* Wallet & Portfolio — ONE box now. They are the same $1,000
@@ -340,23 +343,21 @@ export default function Home() {
             <Card>
               <CardHeader>
                 <CardTitle>Wallet &amp; Portfolio</CardTitle>
-                {wallet ? (wallet.verification.ok ? <Badge variant="success">✓ VERIFIED</Badge> : <Badge variant="danger">✗ BROKEN</Badge>) : <Badge>…</Badge>}
+                {wallet ? (wallet.verification.ok ? <Badge variant="success"><HugeiconsIcon icon={CheckmarkBadge01Icon} size={13} strokeWidth={2} /> VERIFIED</Badge> : <Badge variant="danger">✗ BROKEN</Badge>) : <Badge>…</Badge>}
               </CardHeader>
               <div className="big mono" style={{ fontSize: 28 }}>{portfolio ? usd(portfolio.totalValue) : "…"}</div>
-              <div className="sub">One book — the wallet is the portfolio. Total = cash + invested.</div>
-              <div style={{ marginTop: 10 }}>
-                <div className="kv"><span className="k">Cash (wallet balance)</span><span className="v mono">{portfolio ? usd(portfolio.cash) : "…"}</span></div>
-                <div className="kv"><span className="k">Invested</span><span className="v mono">{portfolio ? usd(portfolio.investedUsd) : "…"}</span></div>
-                <div className="kv"><span className="k">Total P&amp;L</span><span className={`v mono ${portfolio && portfolio.totalPnlUsd >= 0 ? "pos" : "neg"}`}>{portfolio ? `${portfolio.totalPnlUsd >= 0 ? "+" : ""}${usd(portfolio.totalPnlUsd)} (${pct(portfolio.totalPnlPct)})` : "…"}</span></div>
-                <div className="kv"><span className="k">Day P&amp;L</span><span className={`v mono ${portfolio && portfolio.dayPnlUsd >= 0 ? "pos" : "neg"}`}>{portfolio ? `${portfolio.dayPnlUsd >= 0 ? "+" : ""}${usd(portfolio.dayPnlUsd)}` : "…"}</span></div>
-                <div className="kv"><span className="k">Realised</span><span className="v mono">{portfolio ? usd(portfolio.realisedUsd) : "…"}</span></div>
-                <div className="kv"><span className="k">Unrealised</span><span className="v mono">{portfolio ? usd(portfolio.unrealisedUsd) : "…"}</span></div>
-                <div className="kv"><span className="k">Started</span><span className="v mono">{wallet ? usd(wallet.startingBalance) : "…"}</span></div>
-                <div className="kv"><span className="k">Money in</span><span className="v mono">{wallet ? `+${usd(wallet.totals.totalIn)}` : "…"}</span></div>
-                <div className="kv"><span className="k">Money out</span><span className="v mono">{wallet ? `−${usd(wallet.totals.totalOut)}` : "…"}</span></div>
-                <div className="kv"><span className="k">Ledger entries</span><span className="v mono">{wallet ? wallet.entries.length : "…"}</span></div>
+              <div className="stat-grid">
+                <div className="stat-tile"><HugeiconsIcon icon={Cash01Icon} size={20} strokeWidth={1.8} /><div className="stat-value">{portfolio ? usd(portfolio.cash) : "…"}</div><div className="stat-label">Cash</div></div>
+                <div className="stat-tile"><HugeiconsIcon icon={LayersIcon} size={20} strokeWidth={1.8} /><div className="stat-value">{portfolio ? usd(portfolio.investedUsd) : "…"}</div><div className="stat-label">Invested</div></div>
+                <div className="stat-tile"><HugeiconsIcon icon={portfolio && portfolio.totalPnlUsd >= 0 ? TrendingUpIcon : TrendingDownIcon} size={20} strokeWidth={1.8} /><div className={`stat-value ${portfolio && portfolio.totalPnlUsd >= 0 ? "pos" : "neg"}`}>{portfolio ? `${portfolio.totalPnlUsd >= 0 ? "+" : ""}${usd(portfolio.totalPnlUsd)}` : "…"}</div><div className="stat-label">P&amp;L</div></div>
+                <div className="stat-tile"><HugeiconsIcon icon={GaugeIcon} size={20} strokeWidth={1.8} /><div className={`stat-value ${portfolio && portfolio.dayPnlUsd >= 0 ? "pos" : "neg"}`}>{portfolio ? `${portfolio.dayPnlUsd >= 0 ? "+" : ""}${usd(portfolio.dayPnlUsd)}` : "…"}</div><div className="stat-label">Day P&amp;L</div></div>
+                <div className="stat-tile"><HugeiconsIcon icon={ReceiptIcon} size={20} strokeWidth={1.8} /><div className="stat-value">{portfolio ? usd(portfolio.realisedUsd) : "…"}</div><div className="stat-label">Realised</div></div>
+                <div className="stat-tile"><HugeiconsIcon icon={GaugeIcon} size={20} strokeWidth={1.8} /><div className="stat-value">{portfolio ? usd(portfolio.unrealisedUsd) : "…"}</div><div className="stat-label">Unrealised</div></div>
+                <div className="stat-tile"><HugeiconsIcon icon={HistoryIcon} size={20} strokeWidth={1.8} /><div className="stat-value">{wallet ? usd(wallet.startingBalance) : "…"}</div><div className="stat-label">Started</div></div>
+                <div className="stat-tile"><HugeiconsIcon icon={ArrowDownLeft} size={20} strokeWidth={1.8} /><div className="stat-value pos">{wallet ? `+${usd(wallet.totals.totalIn)}` : "…"}</div><div className="stat-label">In</div></div>
+                <div className="stat-tile"><HugeiconsIcon icon={ArrowUpRight} size={20} strokeWidth={1.8} /><div className="stat-value neg">{wallet ? `−${usd(wallet.totals.totalOut)}` : "…"}</div><div className="stat-label">Out</div></div>
+                <div className="stat-tile"><HugeiconsIcon icon={HashIcon} size={20} strokeWidth={1.8} /><div className="stat-value">{wallet ? wallet.entries.length : "…"}</div><div className="stat-label">Entries</div></div>
               </div>
-              <div className="sub">Enforced server-side — a buy over the balance is blocked (402). Hash-chained, append-only. Every deduction and addition is a real ledger entry below.</div>
             </Card>
 
             {/* Universe */}
@@ -381,7 +382,6 @@ export default function Home() {
                   </div>
                 ))}
               </div>
-              <div className="sub">{agentPick ? `Agent pick: ${agentPickKind} ${agentPick} — best of the 5 this cycle.` : "No symbol meets the 2% dip / 3% gain rule right now."}</div>
             </Card>
 
             {/* Full trade history */}
@@ -390,12 +390,11 @@ export default function Home() {
                 <CardTitle>Trades — what it bought, at what price, when</CardTitle>
                 <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>{trades.length} trades • {agentTrades.length} agent</span>
               </CardHeader>
-              {latestTrade && <div className="sub" style={{ marginTop: 0 }}>Latest: {latestTrade.side} {latestTrade.qty} {latestTrade.symbol} @ {fmtPrice(latestTrade.price, latestTrade.currency)} • {fmtTime(latestTrade.time)}</div>}
               <div style={{ marginTop: 8 }}>
                 {tradesDesc.map((t, i) => (
                   <div key={t.id} className={`trade-row ${i === 0 ? "latest-trade" : ""}`}>
                     <div className="trade-line1">
-                      <span><span className={`pill ${t.side === "BUY" ? "pill-buy" : "pill-sell"}`}>{t.side}</span> <b>{t.symbol}</b> <span className="mono">{t.qty} @ {fmtPrice(t.price, t.currency)}</span>{i === 0 ? " ★ latest" : ""}</span>
+                      <span><span className={`pill ${t.side === "BUY" ? "pill-buy" : "pill-sell"}`}>{t.side}</span> <b>{t.symbol}</b> <span className="mono">{t.qty} @ {fmtPrice(t.price, t.currency)}</span></span>
                       <span className="mono trade-total">{usd(t.totalUsd)}</span>
                     </div>
                     <div className="trade-line2 mono">{fmtTime(t.time)} • <span className="pill pill-muted">{t.status}</span> • {t.tool} • <span className="pill pill-muted">AGENT</span></div>
@@ -433,19 +432,21 @@ export default function Home() {
               </CardHeader>
               {tokens ? (
                 <>
-                  <div className="big mono" style={{ fontSize: 26 }}>{tokens.totalTokens.toLocaleString()} <span style={{ fontSize: 14, color: "var(--foreground-muted)", fontWeight: 400 }}>tokens</span></div>
-                  <div className="sub">{tokens.totalPrompt.toLocaleString()} prompt • {tokens.totalCompletion.toLocaleString()} completion • {tokens.calls} tool calls • {tokens.trades} trades • ~{tokens.tokensPerTrade.toLocaleString()} / trade</div>
+                  <div className="stat-grid">
+                    <div className="stat-tile"><HugeiconsIcon icon={CpuIcon} size={20} strokeWidth={1.8} /><div className="stat-value">{tokens.totalTokens.toLocaleString()}</div><div className="stat-label">Tokens</div></div>
+                    <div className="stat-tile"><HugeiconsIcon icon={BanknoteIcon} size={20} strokeWidth={1.8} /><div className="stat-value">{usd(tokens.estimatedCostUsd)}</div><div className="stat-label">Cost</div></div>
+                    <div className="stat-tile"><HugeiconsIcon icon={ActivityIcon} size={20} strokeWidth={1.8} /><div className="stat-value">{tokens.calls}</div><div className="stat-label">Calls</div></div>
+                    <div className="stat-tile"><HugeiconsIcon icon={GaugeIcon} size={20} strokeWidth={1.8} /><div className="stat-value">~{tokens.tokensPerTrade.toLocaleString()}</div><div className="stat-label">Per trade</div></div>
+                  </div>
                   <div className="bar"><div style={{ width: `${promptShare}%` }} /></div>
-                  <div className="sub">Prompt {promptShare.toFixed(0)}% / Completion {(100 - promptShare).toFixed(0)}% • Est. cost {usd(tokens.estimatedCostUsd)}</div>
-                  <div style={{ marginTop: 12 }}>
+                  <div className="stat-chips">
                     {Object.entries(tokens.byTool).sort((a, b) => b[1].total - a[1].total).map(([tool, v]) => (
-                      <div key={tool} className="kv"><span className="k">{tool} ×{v.calls}</span><span className="v mono">{v.total.toLocaleString()} tokens</span></div>
+                      <span key={tool} className="stat-chip"><HugeiconsIcon icon={TOOL_ICONS[tool] ?? WrenchIcon} size={14} strokeWidth={1.8} />{tool} · {v.total.toLocaleString()}</span>
                     ))}
                     {Object.entries(tokens.byModel).map(([model, v]) => (
-                      <div key={model} className="kv"><span className="k">{model}</span><span className="v mono">{v.total.toLocaleString()} tokens</span></div>
+                      <span key={model} className="stat-chip"><HugeiconsIcon icon={AiBrainIcon} size={14} strokeWidth={1.8} />{model} · {v.total.toLocaleString()}</span>
                     ))}
                   </div>
-                  <div className="sub">Clean start — the book holds only real trades. Real agent calls log 0 tokens (rule-based, no LLM) unless an OpenRouter call runs, in which case its real usage is logged.</div>
                 </>
               ) : "Loading…"}
             </Card>
