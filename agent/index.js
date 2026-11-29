@@ -705,6 +705,15 @@ async function llmAnalysis(quotes, holdings, newsDigest = "", toolDigest = "", m
       },
       body: JSON.stringify({
         model,
+        // Fallbacks, tried in order if the router's pick is down or
+        // rate-limited, so the call does not fail on one bad free model.
+        // All three were free in the live OpenRouter catalog on 29 Nov 2026
+        // (gemma-4-31b-it:free was verified with a real call that day).
+        models: [
+          "google/gemma-4-31b-it:free",
+          "google/gemma-4-26b-a4b-it:free",
+          "liquid/lfm-3-1.7b:free",
+        ],
         messages: [
           { role: "system", content: `You are a paper-trading assistant. ${MISSION} Reply in one short sentence per stock: BUY, SELL or HOLD and why. No real money is involved.` },
           { role: "user", content: `Quotes (TSLA, NVDA, ANT, GLD, AAPL — paper trading, Friday-close replay, US market closed):\n${lines.join("\n")}${newsBlock}${toolBlock}${contextBlock}${missionBlock}\nRule: score all 5, SELL first if a holding is up >=3% vs avg cost or at its stop-loss, else BUY the biggest dip >=2% vs prev close. At most 1 trade.` },
