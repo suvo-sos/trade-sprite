@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Card, CardHeader, CardTitle } from "../components/ui/card";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -34,7 +34,7 @@ export default function Home() {
   const [error, setError] = useState("");
   const [chartSymbol, setChartSymbol] = useState("BTC-USD");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
-  const [tab, setTab] = useState<"agent" | "wallet" | "trades">("agent");
+  const [view, setView] = useState<"agent" | "stats">("agent");
   const [showHelp, setShowHelp] = useState(false);
   const [walletFilter, setWalletFilter] = useState<"all" | "in" | "out" | "agent">("all");
   useEffect(() => {
@@ -128,6 +128,41 @@ export default function Home() {
   // a "last cycle now" from seed/sim timestamps.
   const agentLive = lastAgentMs > 0 && Date.now() - lastAgentMs < 10 * 60 * 1000;
   const lastAnalysis = agentActivity.find((a) => a.tool === "analyze_stock") ?? null;
+
+  const agentModelLabel = agentActivity.find((a) => a.model.includes("OpenRouter"))?.model ?? "rule-based (no LLM)";
+  // --- Agent chat feed (read-only, newest at the bottom) ---
+  const chatFeedRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = chatFeedRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [activity, trades, view]);
+  type ChatMsg = { id: string; time: string; kind: "analysis" | "trade" | "quotes" | "tool" | "seed"; tool: string; model: string; tokens: number; latencyMs: number; status: string; summary: string; muted: boolean; };
+  const chatMessages: ChatMsg[] = (() => {
+    const asc = [...agentActivity].sort((a, b) => +new Date(a.time) - +new Date(b.time));
+    const msgs: ChatMsg[] = [];
+    let quoteGroup: ChatMsg | null = null;
+    const flushQuotes = () => { if (quoteGroup) { msgs.push(quoteGroup); quoteGroup = null; } };
+    for (const a of asc) {
+      if (a.tool === "get_quote") {
+        const m = a.summary.match(/Fetched (\S+) @ \$([\d,.]+)/);
+        const label = m ? `${m[1]} $${m[2]}` : a.summary;
+        if (quoteGroup && quoteGroup.time.slice(0, 16) === a.time.slice(0, 16)) {
+          quoteGroup.summary += ` • ${label}`;
+          quoteGroup.tokens += a.totalTokens;
+        } else {
+          flushQuotes();
+          quoteGroup = { id: `q-${a.id}`, time: a.time, kind: "quotes", tool: "get_quote", model: a.model, tokens: a.totalTokens, latencyMs: a.latencyMs, status: a.status, summary: `Fetched quotes: ${label}`, muted: false };
+        }
+        continue;
+      }
+      flushQuotes();
+      msgs.push({ id: a.id, time: a.time, kind: a.tool === "analyze_stock" ? "analysis" : a.tool === "execute_paper_trade" ? "trade" : "tool", tool: a.tool, model: a.model, tokens: a.totalTokens, latencyMs: a.latencyMs, status: a.status, summary: a.summary, muted: false });
+    }
+    flushQuotes();
+    // Seed demo activity, muted and capped so it never floods the agent feed.
+    const seedMsgs: ChatMsg[] = [...seedActivity].sort((a, b) => +new Date(a.time) - +new Date(b.time)).slice(-6).map((a) => ({ id: a.id, time: a.time, kind: "seed", tool: a.tool, model: a.model, tokens: a.totalTokens, latencyMs: a.latencyMs, status: a.status, summary: a.summary, muted: true }));
+    return [...msgs, ...seedMsgs].sort((a, b) => +new Date(a.time) - +new Date(b.time)).slice(-60);
+  })();
   const TOOL_INFO: Record<string, string> = {
     get_quote: "Fetches a real price quote (Yahoo Finance) for one symbol — the input the agent decides on.",
     analyze_stock: "Scores all 5 symbols on the rule (SELL ≥3% gain first, else BUY ≥2% dip) and logs the full ranking — the decision step.",
@@ -198,15 +233,14 @@ export default function Home() {
       {/* Two columns only: sidebar (40%, all content) + chart (60%, sticky) */}
       <section className="top-row" id="chart">
         <aside className="agent-sidebar" aria-label="Agent stats and all dashboard content">
-          {/* TAB GROUP — top of the sidebar. Switches what the sidebar shows; chart stays put. */}
-          <div className="tab-group" role="tablist" aria-label="Sidebar sections">
-            <button role="tab" aria-selected={tab === "agent"} className={`tab-btn ${tab === "agent" ? "active" : ""}`} onClick={() => setTab("agent")}>Agent</button>
-            <button role="tab" aria-selected={tab === "wallet"} className={`tab-btn ${tab === "wallet" ? "active" : ""}`} onClick={() => setTab("wallet")}>Wallet</button>
-            <button role="tab" aria-selected={tab === "trades"} className={`tab-btn ${tab === "trades" ? "active" : ""}`} onClick={() => setTab("trades")}>Trades</button>
+          {/* GROUP BUTTON — one shadcn-style control, two views. Switches the sidebar; chart stays put. */}
+          <div className="tab-group" role="tablist" aria-label="Sidebar view">
+            <button role="tab" aria-selected={view === "agent"} className={`tab-btn ${view === "agent" ? "active" : ""}`} onClick={() => setView("agent")}>Agent</button>
+            <button role="tab" aria-selected={view === "stats"} className={`tab-btn ${view === "stats" ? "active" : ""}`} onClick={() => setView("stats")}>Stats</button>
           </div>
-          {error ? <div className="sub" style={{ color: "var(--destructive)" }}>API error: {error}</div> : ""}
+{error ? <div className="sub" style={{ color: "var(--destructive)" }}>API error: {error}</div> : ""}
 
-          {tab === "agent" && (<>
+                    {view === "agent" && (<>
             {/* Agent status — real, never faked LIVE */}
             <Card>
               <CardHeader>
@@ -215,137 +249,54 @@ export default function Home() {
               </CardHeader>
               <div className="sub" style={{ marginTop: 0 }}>
                 {agentLive
-                  ? "Rule-based (no LLM) — picks one of 5 symbols a cycle, all-in with the $1,000 wallet. Running right now, one cycle every 60s."
-                  : "Rule-based (no LLM) — picks one of 5 symbols a cycle, all-in with the $1,000 wallet. The agent machine is currently stopped (Fly trial limit), so it is not trading right now — the numbers below are the last real cycles, not a live feed."}
+                  ? "Rule-based agent running right now — one cycle every 60s, picks one of 5 symbols, all-in with the $1,000 wallet."
+                  : "The agent machine is currently stopped (Fly trial limit), so it is not trading right now — the chat below shows the last real cycles, not a live feed."}
               </div>
               <div style={{ marginTop: 12 }}>
-                <div className="kv"><span className="k">Model</span><span className="v mono">rule-based (no LLM)</span></div>
-                <div className="kv"><span className="k">Tokens / cycle</span><span className="v mono">0</span></div>
+                <div className="kv"><span className="k">Model</span><span className="v mono">{agentModelLabel}</span></div>
+                <div className="kv"><span className="k">Tokens / cycle</span><span className="v mono">0 (rule-based)</span></div>
                 <div className="kv"><span className="k">Loop</span><span className="v mono">every 60s</span></div>
                 <div className="kv"><span className="k">Last real cycle</span><span className="v mono">{lastAgentCycle ?? "no live cycle yet"}</span></div>
+                <div className="kv"><span className="k">Current pick</span><span className="v mono">{agentPick ? `${agentPickKind} ${agentPick}` : "none — no rule met"}</span></div>
                 <div className="kv"><span className="k">Agent trades (real)</span><span className="v mono">{agentTrades.length}</span></div>
-                <div className="kv"><span className="k">Seed demo trades</span><span className="v mono">{seedTrades.length}</span></div>
-                <div className="kv"><span className="k">Sim-trader trades</span><span className="v mono">{simTrades.length}</span></div>
                 <div className="kv"><span className="k">Agent tool calls (real)</span><span className="v mono">{agentActivity.length}</span></div>
               </div>
+              <div className="sub">Rule: score all 5 symbols each cycle — SELL first if a holding is up ≥3% vs its average cost (biggest gain wins), else BUY the biggest dip ≥2% vs prev close. At most 1 trade per cycle, all-in buy, all-out sell. The LLM (OpenRouter free model) is advisory only — the rule decides.</div>
             </Card>
 
-            {/* What the agent is doing right now */}
+            {/* Agent chat — read-only feed of what the agent actually did */}
             <Card>
               <CardHeader>
-                <CardTitle>What the agent is doing</CardTitle>
-                <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>{agentLive ? "right now" : "last cycle"}</span>
+                <CardTitle>Agent chat</CardTitle>
+                <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>read-only • newest at the bottom</span>
               </CardHeader>
-              <div className="sub" style={{ marginTop: 0 }}>
-                Rule: score all 5 symbols each cycle — SELL first if a holding is up ≥3% vs its average cost
-                (biggest gain wins), else BUY the biggest dip ≥2% vs prev close. At most 1 trade per cycle,
-                all-in buy, all-out sell. {agentPick ? `Current pick: ${agentPickKind} ${agentPick} — best of the 5 this cycle.` : "No symbol meets the 2% dip / 3% gain rule right now."}
+              <div className="chat-status">
+                {agentLive ? "● Agent is working live — new messages appear here as it works." : `■ Agent stopped — last real cycle ${lastAgentCycle ?? "none yet"}. Showing the last real cycles below.`}
               </div>
-              {lastAnalysis && (
-                <div style={{ marginTop: 12 }}>
-                  <div className="kv"><span className="k">Last analysis</span><span className="v mono">{fmtTime(lastAnalysis.time)}</span></div>
-                  <div className="trade-reason" style={{ marginTop: 6 }}>{lastAnalysis.summary}</div>
-                </div>
-              )}
-              {!lastAnalysis && <div className="sub">No agent analysis logged yet.</div>}
-            </Card>
-
-            {/* Universe */}
-            <Card>
-              <CardHeader>
-                <CardTitle>Universe — what the agent trades</CardTitle>
-                <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>BUY ≥2% dip • SELL ≥3% gain</span>
-              </CardHeader>
-              <div>
-                {universeRows.map((r) => (
-                  <div key={r.symbol} className={`universe-row ${agentPick === r.symbol ? "picked" : ""}`}>
-                    <div><div className="sym"><b>{r.symbol}</b></div><div className="nm">{r.price ? r.price.name : "…"}</div></div>
-                    <div className="px mono">{r.price ? fmtPrice(r.price.price, r.price.currency) : "…"}</div>
-                    <div className={`chg ${r.price && r.price.changePct >= 0 ? "pos" : "neg"}`}>{r.price ? pct(r.price.changePct) : "…"}</div>
-                    <div className="pick-badge">
-                      {agentPick === r.symbol
-                        ? <Badge variant="accent">{agentPickKind} PICK</Badge>
-                        : r.vsCost !== null
-                          ? <span className={`mono ${r.vsCost >= 0 ? "pos" : "neg"}`} style={{ fontSize: 12 }}>{r.vsCost >= 0 ? "+" : ""}{r.vsCost.toFixed(1)}% vs cost</span>
-                          : <span style={{ fontSize: 12, color: "var(--foreground-subtle)" }}>no holding</span>}
+              <div ref={chatFeedRef} className="chat-feed" style={{ maxHeight: 560, overflowY: "auto" }}>
+                {chatMessages.map((m) => (
+                  <div key={m.id} className={`chat-msg ${m.muted ? "chat-muted" : ""}`}>
+                    <div className="chat-avatar">{m.muted ? "S" : "A"}</div>
+                    <div className="chat-body">
+                      <div className="chat-head">
+                        <b>{m.muted ? "Seed demo" : "Trade Sprite agent"}</b>
+                        <span className="chat-time mono">{fmtTime(m.time)}</span>
+                        {m.kind === "trade" && <span className="pill pill-buy">TRADE</span>}
+                        {m.muted && <span className="pill pill-muted">SEED DEMO</span>}
+                      </div>
+                      <div className="chat-text">{m.summary}</div>
+                      <div className="chat-tool mono"><span className="pill pill-muted">TOOL</span> {m.tool} • {m.model} • {m.tokens.toLocaleString()} tok • {m.latencyMs} ms • {m.status}</div>
                     </div>
                   </div>
                 ))}
+                {chatMessages.length === 0 && <div className="sub">No agent activity logged yet — the agent has not run a live cycle since the last deploy.</div>}
               </div>
-              <div className="sub">{agentPick ? `Agent pick: ${agentPickKind} ${agentPick} — best of the 5 this cycle.` : "No symbol meets the 2% dip / 3% gain rule right now."}</div>
-            </Card>
-
-            {/* Tools the agent uses — with model, context, tokens */}
-            <Card>
-              <CardHeader>
-                <CardTitle>Tools the agent uses</CardTitle>
-                <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>agent is using tools</span>
-              </CardHeader>
-              <div>
-                {Object.entries(TOOL_INFO).map(([tool, desc]) => {
-                  const calls = activity.filter((a) => a.tool === tool).length;
-                  const realCalls = agentActivity.filter((a) => a.tool === tool).length;
-                  return (
-                    <div key={tool} className="trade-row">
-                      <div className="trade-line1"><span><b>{tool}</b></span><span className="mono" style={{ fontSize: 12 }}>{realCalls} real • {calls} total</span></div>
-                      <div className="trade-reason">{desc}</div>
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="sub">Real calls are the rule-based agent (model “rule-based (no LLM)”, 0 tokens). log_to_github / post_to_slack appear only in seed demo activity.</div>
-            </Card>
-
-            {/* Agent tool calls — previous inputs, model, context, tokens */}
-            <Card>
-              <CardHeader>
-                <CardTitle>Agent tool calls — inputs &amp; context</CardTitle>
-                <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>{agentActivity.length} real calls</span>
-              </CardHeader>
-              <div style={{ maxHeight: 480, overflowY: "auto" }}>
-                {agentActivity.slice(0, 40).map((a) => (
-                  <div key={a.id} className="trade-row">
-                    <div className="trade-line1">
-                      <span><b>{a.tool}</b> <span style={{ color: "var(--foreground-muted)" }}>{a.model}</span></span>
-                      <span className="mono trade-total"><b>{a.totalTokens.toLocaleString()}</b> tok</span>
-                    </div>
-                    <div className="trade-line2 mono">{fmtTime(a.time)} • {a.promptTokens.toLocaleString()} prompt • {a.completionTokens.toLocaleString()} completion • {a.latencyMs} ms • <span className={`pill ${a.status === "ok" ? "pill-buy" : "pill-sell"}`}>{a.status}</span></div>
-                    <div className="trade-reason">{a.summary}</div>
-                  </div>
-                ))}
-                {agentActivity.length === 0 && <div className="sub">No real agent tool calls logged yet — the agent has not run a live cycle since the last deploy.</div>}
-              </div>
-              {seedActivity.length > 0 && <div className="sub">{seedActivity.length} seed/sim activity entries are not shown here — they are demo data, not agent work.</div>}
-            </Card>
-
-            {/* Token usage — lives in the Agent tab (it is agent tool use) */}
-            <Card>
-              <CardHeader>
-                <CardTitle>Token usage</CardTitle>
-                <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>real agent: {agentTokens.toLocaleString()} tok • seed demo: {seedTokens.toLocaleString()} tok</span>
-              </CardHeader>
-              {tokens ? (
-                <>
-                  <div className="big mono" style={{ fontSize: 26 }}>{tokens.totalTokens.toLocaleString()} <span style={{ fontSize: 14, color: "var(--foreground-muted)", fontWeight: 400 }}>tokens</span></div>
-                  <div className="sub">{tokens.totalPrompt.toLocaleString()} prompt • {tokens.totalCompletion.toLocaleString()} completion • {tokens.calls} tool calls • {tokens.trades} trades • ~{tokens.tokensPerTrade.toLocaleString()} / trade</div>
-                  <div className="bar"><div style={{ width: `${promptShare}%` }} /></div>
-                  <div className="sub">Prompt {promptShare.toFixed(0)}% / Completion {(100 - promptShare).toFixed(0)}% • Est. cost {usd(tokens.estimatedCostUsd)}</div>
-                  <div style={{ marginTop: 12 }}>
-                    {Object.entries(tokens.byTool).sort((a, b) => b[1].total - a[1].total).map(([tool, v]) => (
-                      <div key={tool} className="kv"><span className="k">{tool} ×{v.calls}</span><span className="v mono">{v.total.toLocaleString()} tokens</span></div>
-                    ))}
-                    {Object.entries(tokens.byModel).map(([model, v]) => (
-                      <div key={model} className="kv"><span className="k">{model}</span><span className="v mono">{v.total.toLocaleString()} tokens</span></div>
-                    ))}
-                  </div>
-                  <div className="sub">Real agent calls log 0 tokens (rule-based, no LLM) — {agentTokens.toLocaleString()} real agent tokens vs {seedTokens.toLocaleString()} seed demo tokens in the total above. Seed demo activity is labelled, not counted as agent work.</div>
-                </>
-              ) : "Loading…"}
+              <div className="sub">Read-only — there is no message box here. You cannot send messages to the agent; this chat only shows what the agent actually did, tool by tool.</div>
             </Card>
           </>)}
 
-          {tab === "wallet" && (<>
-            {/* Wallet — money in / out */}
+          {view === "stats" && (<>
+{/* Wallet — money in / out */}
             <Card>
               <CardHeader>
                 <CardTitle>Wallet — $1,000 agent book</CardTitle>
@@ -378,38 +329,31 @@ export default function Home() {
               <div className="sub">Seed demo book — separate from the wallet. Realised {portfolio ? usd(portfolio.realisedUsd) : "…"} • Unrealised {portfolio ? usd(portfolio.unrealisedUsd) : "…"}</div>
             </Card>
 
-            {/* Wallet ledger — full money history, every in / out */}
+            {/* Universe */}
             <Card>
               <CardHeader>
-                <CardTitle>Money history — every in / out</CardTitle>
-                <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>{wallet ? `${wallet.entries.length} entries` : ""}</span>
+                <CardTitle>Universe — what the agent trades</CardTitle>
+                <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>BUY ≥2% dip • SELL ≥3% gain</span>
               </CardHeader>
-              <div className="filter-group" role="group" aria-label="Filter money history">
-                <button className={`filter-btn ${walletFilter === "all" ? "active" : ""}`} onClick={() => setWalletFilter("all")}>All ({walletEntries.length})</button>
-                <button className={`filter-btn ${walletFilter === "in" ? "active" : ""}`} onClick={() => setWalletFilter("in")}>In ({walletIn.length})</button>
-                <button className={`filter-btn ${walletFilter === "out" ? "active" : ""}`} onClick={() => setWalletFilter("out")}>Out ({walletOut.length})</button>
-                <button className={`filter-btn ${walletFilter === "agent" ? "active" : ""}`} onClick={() => setWalletFilter("agent")}>Agent ({walletAgent.length})</button>
-              </div>
               <div>
-                {walletFiltered.slice().reverse().map((e) => (
-                  <div key={e.id} className="trade-row">
-                    <div className="trade-line1">
-                      <span><span className={`pill ${e.type === "CREDIT" ? "pill-buy" : "pill-sell"}`}>{e.type}</span> <b>{e.symbol ?? "—"}</b> <span className="mono">#{e.seq}</span>{e.qty !== null && e.price !== null ? <span className="mono"> {e.qty} @ {fmtPrice(e.price, "USD")}</span> : ""}</span>
-                      <span className={`mono trade-total ${e.type === "CREDIT" ? "pos" : "neg"}`}>{e.type === "CREDIT" ? "+" : "−"}{usd(e.amount)}</span>
+                {universeRows.map((r) => (
+                  <div key={r.symbol} className={`universe-row ${agentPick === r.symbol ? "picked" : ""}`}>
+                    <div><div className="sym"><b>{r.symbol}</b></div><div className="nm">{r.price ? r.price.name : "…"}</div></div>
+                    <div className="px mono">{r.price ? fmtPrice(r.price.price, r.price.currency) : "…"}</div>
+                    <div className={`chg ${r.price && r.price.changePct >= 0 ? "pos" : "neg"}`}>{r.price ? pct(r.price.changePct) : "…"}</div>
+                    <div className="pick-badge">
+                      {agentPick === r.symbol
+                        ? <Badge variant="accent">{agentPickKind} PICK</Badge>
+                        : r.vsCost !== null
+                          ? <span className={`mono ${r.vsCost >= 0 ? "pos" : "neg"}`} style={{ fontSize: 12 }}>{r.vsCost >= 0 ? "+" : ""}{r.vsCost.toFixed(1)}% vs cost</span>
+                          : <span style={{ fontSize: 12, color: "var(--foreground-subtle)" }}>no holding</span>}
                     </div>
-                    <div className="trade-line2 mono">{fmtTime(e.time)} • Balance after {usd(e.balanceAfter)} • {e.tradeId ?? "no trade"}</div>
-                    <div className="trade-reason">{e.reason}</div>
-                    <div className="trade-reason mono">hash {e.hash.slice(0, 12)}…</div>
                   </div>
                 ))}
-                {!wallet && <div className="sub">Loading wallet…</div>}
-                {wallet && wallet.entries.length === 0 && <div className="sub">No money movements yet — only the opening balance.</div>}
-                {wallet && wallet.entries.length > 0 && walletFiltered.length === 0 && <div className="sub">No entries in this part of the log yet.</div>}
               </div>
+              <div className="sub">{agentPick ? `Agent pick: ${agentPickKind} ${agentPick} — best of the 5 this cycle.` : "No symbol meets the 2% dip / 3% gain rule right now."}</div>
             </Card>
-          </>)}
 
-          {tab === "trades" && (<>
             {/* Full trade history */}
             <Card>
               <CardHeader>
@@ -451,9 +395,62 @@ export default function Home() {
                 {(!portfolio || portfolio.holdings.length === 0) && <div className="sub">No open positions yet.</div>}
               </div>
             </Card>
+{/* Token usage — lives in the Agent tab (it is agent tool use) */}
+            <Card>
+              <CardHeader>
+                <CardTitle>Token usage</CardTitle>
+                <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>real agent: {agentTokens.toLocaleString()} tok • seed demo: {seedTokens.toLocaleString()} tok</span>
+              </CardHeader>
+              {tokens ? (
+                <>
+                  <div className="big mono" style={{ fontSize: 26 }}>{tokens.totalTokens.toLocaleString()} <span style={{ fontSize: 14, color: "var(--foreground-muted)", fontWeight: 400 }}>tokens</span></div>
+                  <div className="sub">{tokens.totalPrompt.toLocaleString()} prompt • {tokens.totalCompletion.toLocaleString()} completion • {tokens.calls} tool calls • {tokens.trades} trades • ~{tokens.tokensPerTrade.toLocaleString()} / trade</div>
+                  <div className="bar"><div style={{ width: `${promptShare}%` }} /></div>
+                  <div className="sub">Prompt {promptShare.toFixed(0)}% / Completion {(100 - promptShare).toFixed(0)}% • Est. cost {usd(tokens.estimatedCostUsd)}</div>
+                  <div style={{ marginTop: 12 }}>
+                    {Object.entries(tokens.byTool).sort((a, b) => b[1].total - a[1].total).map(([tool, v]) => (
+                      <div key={tool} className="kv"><span className="k">{tool} ×{v.calls}</span><span className="v mono">{v.total.toLocaleString()} tokens</span></div>
+                    ))}
+                    {Object.entries(tokens.byModel).map(([model, v]) => (
+                      <div key={model} className="kv"><span className="k">{model}</span><span className="v mono">{v.total.toLocaleString()} tokens</span></div>
+                    ))}
+                  </div>
+                  <div className="sub">Real agent calls log 0 tokens (rule-based, no LLM) — {agentTokens.toLocaleString()} real agent tokens vs {seedTokens.toLocaleString()} seed demo tokens in the total above. Seed demo activity is labelled, not counted as agent work.</div>
+                </>
+              ) : "Loading…"}
+            </Card>
+{/* Wallet ledger — full money history, every in / out */}
+            <Card>
+              <CardHeader>
+                <CardTitle>Money history — every in / out</CardTitle>
+                <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>{wallet ? `${wallet.entries.length} entries` : ""}</span>
+              </CardHeader>
+              <div className="filter-group" role="group" aria-label="Filter money history">
+                <button className={`filter-btn ${walletFilter === "all" ? "active" : ""}`} onClick={() => setWalletFilter("all")}>All ({walletEntries.length})</button>
+                <button className={`filter-btn ${walletFilter === "in" ? "active" : ""}`} onClick={() => setWalletFilter("in")}>In ({walletIn.length})</button>
+                <button className={`filter-btn ${walletFilter === "out" ? "active" : ""}`} onClick={() => setWalletFilter("out")}>Out ({walletOut.length})</button>
+                <button className={`filter-btn ${walletFilter === "agent" ? "active" : ""}`} onClick={() => setWalletFilter("agent")}>Agent ({walletAgent.length})</button>
+              </div>
+              <div>
+                {walletFiltered.slice().reverse().map((e) => (
+                  <div key={e.id} className="trade-row">
+                    <div className="trade-line1">
+                      <span><span className={`pill ${e.type === "CREDIT" ? "pill-buy" : "pill-sell"}`}>{e.type}</span> <b>{e.symbol ?? "—"}</b> <span className="mono">#{e.seq}</span>{e.qty !== null && e.price !== null ? <span className="mono"> {e.qty} @ {fmtPrice(e.price, "USD")}</span> : ""}</span>
+                      <span className={`mono trade-total ${e.type === "CREDIT" ? "pos" : "neg"}`}>{e.type === "CREDIT" ? "+" : "−"}{usd(e.amount)}</span>
+                    </div>
+                    <div className="trade-line2 mono">{fmtTime(e.time)} • Balance after {usd(e.balanceAfter)} • {e.tradeId ?? "no trade"}</div>
+                    <div className="trade-reason">{e.reason}</div>
+                    <div className="trade-reason mono">hash {e.hash.slice(0, 12)}…</div>
+                  </div>
+                ))}
+                {!wallet && <div className="sub">Loading wallet…</div>}
+                {wallet && wallet.entries.length === 0 && <div className="sub">No money movements yet — only the opening balance.</div>}
+                {wallet && wallet.entries.length > 0 && walletFiltered.length === 0 && <div className="sub">No entries in this part of the log yet.</div>}
+              </div>
+            </Card>
           </>)}
 
-          {/* Footer — always visible */}
+{/* Footer — always visible */}
           <footer>
             Trade Sprite — Fly.io Hacksgiving 2026 entry. Paper trading only, no real money,
             no brokerage, no investment advice. Prices: real Yahoo Finance data (BTC live,
