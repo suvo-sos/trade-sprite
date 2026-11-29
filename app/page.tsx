@@ -386,30 +386,6 @@ export default function Home() {
               </div>
             </Card>
 
-            {/* Universe */}
-            <Card>
-              <CardHeader>
-                <CardTitle>Universe — what the agent trades</CardTitle>
-                <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>SHORT: BUY ≥2% dip • SELL ≥3% gain • LONG: trend ≥50, sell +10%</span>
-              </CardHeader>
-              <div>
-                {universeRows.map((r) => (
-                  <div key={r.symbol} className={`universe-row ${agentPick === r.symbol ? "picked" : ""}`}>
-                    <div><div className="sym"><b>{r.symbol}</b></div><div className="nm">{r.price ? r.price.name : "…"}</div></div>
-                    <div className="px mono">{r.price ? fmtPrice(r.price.price, r.price.currency) : "…"}</div>
-                    <div className={`chg ${r.price && r.price.changePct >= 0 ? "pos" : "neg"}`}>{r.price ? pct(r.price.changePct) : "…"}</div>
-                    <div className="pick-badge">
-                      {agentPick === r.symbol
-                        ? <Badge variant="accent">{agentPickKind} PICK</Badge>
-                        : r.vsCost !== null
-                          ? <span className={`mono ${r.vsCost >= 0 ? "pos" : "neg"}`} style={{ fontSize: 12 }}>{r.vsCost >= 0 ? "+" : ""}{r.vsCost.toFixed(1)}% vs cost</span>
-                          : <span style={{ fontSize: 12, color: "var(--foreground-subtle)" }}>no holding</span>}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </Card>
-
             {/* Full trade history */}
             <Card>
               <CardHeader>
