@@ -2,6 +2,36 @@
   "startingCash": 100000,
   "prices": [
     {
+      "symbol": "BTC-USD",
+      "name": "Bitcoin",
+      "currency": "USD",
+      "fx": 1,
+      "price": 58327,
+      "prevClose": 59321.42,
+      "history": [
+        59321.42,
+        59325.28,
+        59246.81,
+        59124.29,
+        59060.54,
+        59072.28,
+        59065.63,
+        58973.67,
+        58854.43,
+        58805.93,
+        58822.55,
+        58803.26,
+        58699.65,
+        58586.83,
+        58553.41,
+        58571.67,
+        58538.19,
+        58425.34,
+        58321.77,
+        58327
+      ]
+    },
+    {
       "symbol": "AAPL",
       "name": "Apple Inc.",
       "currency": "USD",
@@ -89,6 +119,66 @@
         344.99,
         345.07,
         345.8
+      ]
+    },
+    {
+      "symbol": "ANT",
+      "name": "Anthropic",
+      "currency": "USD",
+      "fx": 1,
+      "price": 91.88,
+      "prevClose": 82.79,
+      "history": [
+        82.79,
+        83.36,
+        83.79,
+        84.16,
+        84.62,
+        85.2,
+        85.75,
+        86.17,
+        86.54,
+        87.03,
+        87.61,
+        88.14,
+        88.54,
+        88.92,
+        89.43,
+        90.02,
+        90.53,
+        90.91,
+        91.31,
+        91.88
+      ]
+    },
+    {
+      "symbol": "GLD",
+      "name": "SPDR Gold Shares",
+      "currency": "USD",
+      "fx": 1,
+      "price": 334.4,
+      "prevClose": 327.45,
+      "history": [
+        327.45,
+        328.14,
+        328.35,
+        328.32,
+        328.62,
+        329.35,
+        329.98,
+        330.12,
+        330.1,
+        330.49,
+        331.25,
+        331.8,
+        331.88,
+        331.89,
+        332.37,
+        333.14,
+        333.61,
+        333.63,
+        333.7,
+        334.4
       ]
     },
     {
@@ -193,7 +283,7 @@
       "currency": "USD",
       "fx": 1,
       "totalUsd": 5136,
-      "reason": "2.1% dip — mean-reversion buy",
+      "reason": "2.1% dip \u2014 mean-reversion buy",
       "status": "FILLED",
       "tool": "execute_paper_trade"
     },
@@ -207,7 +297,7 @@
       "currency": "USD",
       "fx": 1,
       "totalUsd": 2736,
-      "reason": "Breakout above 20-day MA — momentum buy",
+      "reason": "Breakout above 20-day MA \u2014 momentum buy",
       "status": "FILLED",
       "tool": "execute_paper_trade"
     },
@@ -221,7 +311,7 @@
       "currency": "INR",
       "fx": 88.5,
       "totalUsd": 503.39,
-      "reason": "2.4% dip vs prev close — mean-reversion buy",
+      "reason": "2.4% dip vs prev close \u2014 mean-reversion buy",
       "status": "FILLED",
       "tool": "execute_paper_trade"
     },
@@ -235,7 +325,7 @@
       "currency": "USD",
       "fx": 1,
       "totalUsd": 2708,
-      "reason": "RSI 41 — oversold bounce",
+      "reason": "RSI 41 \u2014 oversold bounce",
       "status": "FILLED",
       "tool": "execute_paper_trade"
     },
@@ -249,7 +339,7 @@
       "currency": "USD",
       "fx": 1,
       "totalUsd": 5082,
-      "reason": "Earnings momentum — trend follow",
+      "reason": "Earnings momentum \u2014 trend follow",
       "status": "FILLED",
       "tool": "execute_paper_trade"
     },
@@ -263,7 +353,7 @@
       "currency": "USD",
       "fx": 1,
       "totalUsd": 2613,
-      "reason": "RSI 68 — take profit (+1.8%)",
+      "reason": "RSI 68 \u2014 take profit (+1.8%)",
       "status": "FILLED",
       "tool": "execute_paper_trade"
     },
@@ -277,7 +367,7 @@
       "currency": "INR",
       "fx": 88.5,
       "totalUsd": 463.73,
-      "reason": "1.9% dip — mean-reversion buy",
+      "reason": "1.9% dip \u2014 mean-reversion buy",
       "status": "FILLED",
       "tool": "execute_paper_trade"
     },
@@ -291,7 +381,7 @@
       "currency": "USD",
       "fx": 1,
       "totalUsd": 944.5,
-      "reason": "RSI 71 — take profit (+3.6%)",
+      "reason": "RSI 71 \u2014 take profit (+3.6%)",
       "status": "FILLED",
       "tool": "execute_paper_trade"
     }
@@ -319,7 +409,7 @@
       "totalTokens": 1240,
       "latencyMs": 1450,
       "status": "ok",
-      "summary": "Analysed AAPL: 2.1% dip — mean-reversion buy"
+      "summary": "Analysed AAPL: 2.1% dip \u2014 mean-reversion buy"
     },
     {
       "id": "a3",
@@ -331,7 +421,7 @@
       "totalTokens": 390,
       "latencyMs": 320,
       "status": "ok",
-      "summary": "BUY 20 AAPL @ $256.8 — $5136.00 (paper)"
+      "summary": "BUY 20 AAPL @ $256.8 \u2014 $5136.00 (paper)"
     },
     {
       "id": "a4",
@@ -355,7 +445,7 @@
       "totalTokens": 1400,
       "latencyMs": 1570,
       "status": "ok",
-      "summary": "Analysed NVDA: Breakout above 20-day MA — momentum buy"
+      "summary": "Analysed NVDA: Breakout above 20-day MA \u2014 momentum buy"
     },
     {
       "id": "a6",
@@ -367,7 +457,7 @@
       "totalTokens": 390,
       "latencyMs": 331,
       "status": "ok",
-      "summary": "BUY 15 NVDA @ $182.4 — $2736.00 (paper)"
+      "summary": "BUY 15 NVDA @ $182.4 \u2014 $2736.00 (paper)"
     },
     {
       "id": "a7",
@@ -379,7 +469,7 @@
       "totalTokens": 415,
       "latencyMs": 244,
       "status": "ok",
-      "summary": "Fetched simulated quote for RELIANCE.NS @ ₹1485"
+      "summary": "Fetched simulated quote for RELIANCE.NS @ \u20b91485"
     },
     {
       "id": "a8",
@@ -391,7 +481,7 @@
       "totalTokens": 1560,
       "latencyMs": 1690,
       "status": "ok",
-      "summary": "Analysed RELIANCE.NS: 2.4% dip vs prev close — mean-reversion buy"
+      "summary": "Analysed RELIANCE.NS: 2.4% dip vs prev close \u2014 mean-reversion buy"
     },
     {
       "id": "a9",
@@ -403,7 +493,7 @@
       "totalTokens": 390,
       "latencyMs": 342,
       "status": "ok",
-      "summary": "BUY 30 RELIANCE.NS @ ₹1485 — $503.39 (paper)"
+      "summary": "BUY 30 RELIANCE.NS @ \u20b91485 \u2014 $503.39 (paper)"
     },
     {
       "id": "a10",
@@ -427,7 +517,7 @@
       "totalTokens": 1720,
       "latencyMs": 1810,
       "status": "ok",
-      "summary": "Analysed TSLA: RSI 41 — oversold bounce"
+      "summary": "Analysed TSLA: RSI 41 \u2014 oversold bounce"
     },
     {
       "id": "a12",
@@ -439,7 +529,7 @@
       "totalTokens": 390,
       "latencyMs": 353,
       "status": "ok",
-      "summary": "BUY 8 TSLA @ $338.5 — $2708.00 (paper)"
+      "summary": "BUY 8 TSLA @ $338.5 \u2014 $2708.00 (paper)"
     },
     {
       "id": "a13",
@@ -463,7 +553,7 @@
       "totalTokens": 1880,
       "latencyMs": 1930,
       "status": "ok",
-      "summary": "Analysed MSFT: Earnings momentum — trend follow"
+      "summary": "Analysed MSFT: Earnings momentum \u2014 trend follow"
     },
     {
       "id": "a15",
@@ -475,7 +565,7 @@
       "totalTokens": 390,
       "latencyMs": 364,
       "status": "ok",
-      "summary": "BUY 10 MSFT @ $508.2 — $5082.00 (paper)"
+      "summary": "BUY 10 MSFT @ $508.2 \u2014 $5082.00 (paper)"
     },
     {
       "id": "a16",
@@ -499,7 +589,7 @@
       "totalTokens": 2040,
       "latencyMs": 2050,
       "status": "ok",
-      "summary": "Analysed AAPL: RSI 68 — take profit (+1.8%)"
+      "summary": "Analysed AAPL: RSI 68 \u2014 take profit (+1.8%)"
     },
     {
       "id": "a18",
@@ -511,7 +601,7 @@
       "totalTokens": 390,
       "latencyMs": 375,
       "status": "ok",
-      "summary": "SELL 10 AAPL @ $261.3 — $2613.00 (paper)"
+      "summary": "SELL 10 AAPL @ $261.3 \u2014 $2613.00 (paper)"
     },
     {
       "id": "a19",
@@ -523,7 +613,7 @@
       "totalTokens": 415,
       "latencyMs": 312,
       "status": "ok",
-      "summary": "Fetched simulated quote for TCS.NS @ ₹3420"
+      "summary": "Fetched simulated quote for TCS.NS @ \u20b93420"
     },
     {
       "id": "a20",
@@ -535,7 +625,7 @@
       "totalTokens": 2200,
       "latencyMs": 2170,
       "status": "ok",
-      "summary": "Analysed TCS.NS: 1.9% dip — mean-reversion buy"
+      "summary": "Analysed TCS.NS: 1.9% dip \u2014 mean-reversion buy"
     },
     {
       "id": "a21",
@@ -547,7 +637,7 @@
       "totalTokens": 390,
       "latencyMs": 386,
       "status": "ok",
-      "summary": "BUY 12 TCS.NS @ ₹3420 — $463.73 (paper)"
+      "summary": "BUY 12 TCS.NS @ \u20b93420 \u2014 $463.73 (paper)"
     },
     {
       "id": "a22",
@@ -571,7 +661,7 @@
       "totalTokens": 2360,
       "latencyMs": 2290,
       "status": "ok",
-      "summary": "Analysed NVDA: RSI 71 — take profit (+3.6%)"
+      "summary": "Analysed NVDA: RSI 71 \u2014 take profit (+3.6%)"
     },
     {
       "id": "a24",
@@ -583,7 +673,7 @@
       "totalTokens": 390,
       "latencyMs": 397,
       "status": "ok",
-      "summary": "SELL 5 NVDA @ $188.9 — $944.50 (paper)"
+      "summary": "SELL 5 NVDA @ $188.9 \u2014 $944.50 (paper)"
     },
     {
       "id": "a25",

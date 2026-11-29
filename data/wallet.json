@@ -1,0 +1,28 @@
+{
+  "id": "trade-sprite-wallet",
+  "currency": "USD",
+  "startingBalance": 1000,
+  "balance": 1000,
+  "createdAt": "2026-11-29T11:10:23.000Z",
+  "updatedAt": "2026-11-29T11:10:23.000Z",
+  "entries": [
+    {
+      "id": "w1",
+      "seq": 1,
+      "prevHash": "GENESIS",
+      "hash": "b5ca548d38fb0d6045573db2e88e358788219edfc7c4dbf6ed16c1799f83b2ad",
+      "time": "2026-11-29T11:10:23.000Z",
+      "type": "CREDIT",
+      "amount": 1000,
+      "balanceAfter": 1000,
+      "symbol": null,
+      "side": null,
+      "qty": null,
+      "price": null,
+      "total": null,
+      "tradeId": null,
+      "reason": "Opening balance \u2014 virtual wallet",
+      "source": "system"
+    }
+  ]
+}

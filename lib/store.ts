@@ -204,9 +204,22 @@ export function seedDb(): Db {
   return {
     startingCash: 100000,
     prices: [
+      // BTC-USD first: the only live (24/7) market in the watchlist.
+      // Seed price is the live Yahoo quote on 29 Nov 2026 (~$58,327);
+      // prevClose is the 28 Nov daily close ($59,321.42). No BTC trades
+      // are seeded, so this row changes no portfolio total.
+      priceRow("BTC-USD", "Bitcoin", "USD", 58327, 59321.42),
       priceRow("AAPL", "Apple Inc.", "USD", 262.15, 256.8),
       priceRow("NVDA", "NVIDIA Corp.", "USD", 189.75, 182.4),
       priceRow("TSLA", "Tesla Inc.", "USD", 345.8, 338.5),
+      // ANT: Anthropic — PUBLIC since 19 Nov 2026 (IPO $83, Nasdaq ANT).
+      // Seed price is the real Yahoo Friday 27 Nov 2026 close ($91.88);
+      // prevClose is the 25 Nov daily-candle close ($82.79). No ANT/GLD
+      // trades are seeded, so these rows change no portfolio total.
+      priceRow("ANT", "Anthropic", "USD", 91.88, 82.79),
+      // GLD: SPDR Gold Shares — real Yahoo Friday 27 Nov 2026 close
+      // ($334.40); prevClose is the 25 Nov daily-candle close ($327.45).
+      priceRow("GLD", "SPDR Gold Shares", "USD", 334.4, 327.45),
       priceRow("MSFT", "Microsoft Corp.", "USD", 515.6, 508.2),
       priceRow("RELIANCE.NS", "Reliance Industries", "INR", 1512.4, 1485),
       priceRow("TCS.NS", "Tata Consultancy", "INR", 3485, 3420),

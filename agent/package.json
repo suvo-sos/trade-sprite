@@ -1,0 +1,1 @@
+{"dependencies":{},"description":"Trade Sprite agent — Node.js paper-trading agent for Fly.io Hacksgiving 2026. US stocks only, rule-based, no real money.","engines":{"node":">=20"},"main":"index.js","name":"trade-sprite-agent","private":true,"scripts":{"dry":"node index.js --once --dry-run","once":"node index.js --once","start":"node index.js"},"type":"module","version":"1.0.0"}
