@@ -250,6 +250,79 @@ footer { margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--border
   .card { padding: 16px; }
 }
 
+/* ---------- Dot-style scrollbars (Vercel/Geist) ----------
+   No long thick scrollbar line: thin transparent track, small rounded
+   pill/dot thumb, subtle zinc, only visible on hover or while scrolling.
+   Light + dark modes, WebKit + Firefox. No extra dependency. */
+.agent-sidebar,
+.agent-sidebar [style*="overflowY"],
+details.panel .panel-body > div {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+.agent-sidebar::-webkit-scrollbar,
+.agent-sidebar [style*="overflowY"]::-webkit-scrollbar,
+details.panel .panel-body > div::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.agent-sidebar::-webkit-scrollbar-track,
+.agent-sidebar [style*="overflowY"]::-webkit-scrollbar-track,
+details.panel .panel-body > div::-webkit-scrollbar-track {
+  background: transparent;
+}
+.agent-sidebar::-webkit-scrollbar-thumb,
+.agent-sidebar [style*="overflowY"]::-webkit-scrollbar-thumb,
+details.panel .panel-body > div::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background-clip: padding-box;
+}
+.agent-sidebar:hover::-webkit-scrollbar-thumb,
+.agent-sidebar:active::-webkit-scrollbar-thumb,
+.agent-sidebar [style*="overflowY"]:hover::-webkit-scrollbar-thumb,
+details.panel .panel-body > div:hover::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border: 1px solid transparent;
+  background-clip: padding-box;
+}
+.agent-sidebar::-webkit-scrollbar-thumb:hover,
+.agent-sidebar [style*="overflowY"]::-webkit-scrollbar-thumb:hover,
+details.panel .panel-body > div::-webkit-scrollbar-thumb:hover {
+  background: var(--foreground-subtle);
+  border: 1px solid transparent;
+  background-clip: padding-box;
+}
+.agent-sidebar::-webkit-scrollbar-corner,
+.agent-sidebar [style*="overflowY"]::-webkit-scrollbar-corner,
+details.panel .panel-body > div::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* ---------- Sidebar tab group (Agent / Wallet / Trades) ---------- */
+.tab-group {
+  display: flex;
+  gap: 4px;
+  background: var(--background-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 4px;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+.tab-btn {
+  flex: 1;
+  font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+  background: transparent; color: var(--foreground-muted);
+  border: none; border-radius: 8px; padding: 9px 8px;
+  transition: background 0.15s, color 0.15s;
+}
+.tab-btn:hover { background: var(--component-hover); color: var(--foreground); }
+.tab-btn.active { background: var(--accent); color: #fff; }
+.tab-btn.active:hover { background: var(--accent-hover); }
+
 /* ---------- Top row: sidebar (40%, ALL content) + chart (60%, sticky) ----------
    The page is two columns only. The sidebar is the whole content column and
    scrolls internally; the chart stays pinned on the right while it scrolls. */
