@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Card, CardHeader, CardTitle } from "../components/ui/card";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
+import TradingChart from "../components/TradingChart";
 
 interface Price { symbol: string; name: string; currency: "USD" | "INR"; fx: number; price: number; prevClose: number; history: number[]; priceUsd: number; changePct: number; }
 interface Trade { id: string; time: string; symbol: string; side: "BUY" | "SELL"; qty: number; price: number; currency: "USD" | "INR"; totalUsd: number; reason: string; status: string; tool: string; }
@@ -33,75 +34,6 @@ function Sparkline({ data }: { data: number[] }) {
 
 const CHART_SYMBOLS = ["BTC-USD", "AAPL", "NVDA", "TSLA", "ANT", "GLD", "MSFT", "RELIANCE.NS", "TCS.NS"];
 
-function PriceChart({ price }: { price: Price | undefined }) {
-  const [hover, setHover] = useState<number | null>(null);
-  if (!price) return <div className="chart-empty">Pick a symbol above to see its chart.</div>;
-  const data = price.history && price.history.length > 0 ? [...price.history] : [price.price];
-  if (data[data.length - 1] !== price.price) data[data.length - 1] = price.price;
-  if (data.length < 2) {
-    return (
-      <div className="chart-empty">
-        Not enough data yet for {price.symbol} — only {data.length} price point
-        so far. The chart appears once a few ticks have arrived.
-      </div>
-    );
-  }
-  const W = 600, H = 220, PAD_L = 62, PAD_R = 12, PAD_T = 14, PAD_B = 26;
-  const min = Math.min(...data), max = Math.max(...data);
-  const pad = (max - min) * 0.12 || 1;
-  const lo = min - pad, hi = max + pad;
-  const x = (i: number) => PAD_L + (i / (data.length - 1)) * (W - PAD_L - PAD_R);
-  const y = (v: number) => PAD_T + (1 - (v - lo) / (hi - lo)) * (H - PAD_T - PAD_B);
-  const line = data.map((v, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
-  const area = `${line} L${x(data.length - 1).toFixed(1)},${H - PAD_B} L${x(0).toFixed(1)},${H - PAD_B} Z`;
-  const gridVals = [0, 0.25, 0.5, 0.75, 1].map((f) => lo + (hi - lo) * f);
-  const hoverIdx = hover !== null ? Math.max(0, Math.min(data.length - 1, hover)) : null;
-  const onMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    const rect = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
-    const px = ((e.clientX - rect.left) / rect.width) * W;
-    const idx = Math.round(((px - PAD_L) / (W - PAD_L - PAD_R)) * (data.length - 1));
-    setHover(Math.max(0, Math.min(data.length - 1, idx)));
-  };
-  return (
-    <div>
-      <svg className="chart-svg" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img"
-        aria-label={`${price.symbol} price chart, ${data.length} points, low ${fmtPrice(min, price.currency)}, high ${fmtPrice(max, price.currency)}`}
-        onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
-        <defs>
-          <linearGradient id="chartFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#0070f3" stopOpacity="0.22" />
-            <stop offset="100%" stopColor="#0070f3" stopOpacity="0.02" />
-          </linearGradient>
-        </defs>
-        {gridVals.map((v) => (
-          <g key={v}>
-            <line x1={PAD_L} x2={W - PAD_R} y1={y(v)} y2={y(v)} stroke="var(--border)" strokeWidth="1" />
-            <text x={PAD_L - 8} y={y(v) + 4} textAnchor="end" fontSize="11" fill="var(--foreground-muted)">{fmtPrice(v, price.currency)}</text>
-          </g>
-        ))}
-        <path d={area} fill="url(#chartFill)" />
-        <path d={line} fill="none" stroke="#0070f3" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
-        {hoverIdx !== null && (
-          <g>
-            <line x1={x(hoverIdx)} x2={x(hoverIdx)} y1={PAD_T} y2={H - PAD_B} stroke="var(--foreground-subtle)" strokeWidth="1" strokeDasharray="4 3" />
-            <circle cx={x(hoverIdx)} cy={y(data[hoverIdx])} r="5" fill="var(--background)" stroke="#0070f3" strokeWidth="2.5" />
-          </g>
-        )}
-        <circle cx={x(data.length - 1)} cy={y(data[data.length - 1])} r="5" fill="#0070f3" stroke="var(--background)" strokeWidth="2" />
-        <text x={PAD_L} y={H - 6} fontSize="11" fill="var(--foreground-subtle)">← earlier</text>
-        <text x={W - PAD_R} y={H - 6} textAnchor="end" fontSize="11" fill="var(--foreground-subtle)">latest →</text>
-      </svg>
-      <div className="chart-stats">
-        <span>Low <b className="mono">{fmtPrice(min, price.currency)}</b></span>
-        <span>High <b className="mono">{fmtPrice(max, price.currency)}</b></span>
-        <span>Prev close <b className="mono">{fmtPrice(price.prevClose, price.currency)}</b></span>
-        <span>{data.length} points</span>
-        {hoverIdx !== null && <span className="chart-hover">Point {hoverIdx + 1}: <b className="mono">{fmtPrice(data[hoverIdx], price.currency)}</b></span>}
-      </div>
-    </div>
-  );
-}
-
 export default function Home() {
   const [prices, setPrices] = useState<Price[]>([]);
   const [portfolio, setPortfolio] = useState<Portfolio | null>(null);
@@ -113,6 +45,10 @@ export default function Home() {
   const [error, setError] = useState("");
   const [chartSymbol, setChartSymbol] = useState("BTC-USD");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
+  // Clock is client-only: rendering `new Date()` during SSR mismatches the
+  // prerendered HTML and breaks hydration (React error #418).
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   const chartPrice = prices.find((p) => p.symbol === chartSymbol) ?? prices[0];
 
   useEffect(() => {
@@ -165,6 +101,23 @@ export default function Home() {
   const promptShare = tokens && tokens.totalTokens ? (tokens.totalPrompt / tokens.totalTokens) * 100 : 0;
   const latestTrade = trades[trades.length - 1];
 
+  // Sidebar derivations — all from the same fetched API data, nothing invented.
+  const UNIVERSE = ["TSLA", "NVDA", "ANT", "GLD", "AAPL"];
+  const holdingBySym = new Map((portfolio?.holdings ?? []).map((h) => [h.symbol, h]));
+  const universeRows = UNIVERSE.map((sym) => {
+    const price = prices.find((x) => x.symbol === sym);
+    const h = holdingBySym.get(sym);
+    const vsCost = price && h ? ((price.price - h.avgPrice) / h.avgPrice) * 100 : null;
+    return { symbol: sym, price, vsCost };
+  });
+  const sellPick = universeRows.filter((r) => r.vsCost !== null && (r.vsCost as number) >= 3).sort((a, b) => (b.vsCost as number) - (a.vsCost as number))[0];
+  const buyPick = universeRows.filter((r) => r.price && r.price.changePct <= -2).sort((a, b) => (a.price as Price).changePct - (b.price as Price).changePct)[0];
+  const agentPick = sellPick?.symbol ?? buyPick?.symbol ?? null;
+  const agentPickKind = sellPick ? "SELL" : buyPick ? "BUY" : null;
+  const lastCycleMs = Math.max(0, ...[...activity.map((a) => new Date(a.time).getTime()), ...trades.map((t) => new Date(t.time).getTime())].filter((n) => !Number.isNaN(n)));
+  const lastCycle = lastCycleMs ? fmtTime(new Date(lastCycleMs).toISOString()) : null;
+  const recentTrades = trades.slice(-5).reverse();
+
   return (
     <>
       <header className="topbar">
@@ -175,13 +128,162 @@ export default function Home() {
           </div>
           <div className="topbar-right">
             <span className="live"><span className="dot" /> LIVE — every 3s</span>
-            <span className="clock">{now.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })} IST</span>
+            <span className="clock">{mounted ? now.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) + " IST" : "… IST"}</span>
             <Button variant="ghost" onClick={toggleTheme} aria-label="Toggle light / dark mode">
               {theme === "dark" ? "☀ Light" : "☾ Dark"}
             </Button>
           </div>
         </div>
       </header>
+
+      {/* Top row — agent sidebar (40%) + chart (60%), same height */}
+      <section className="top-row" id="chart">
+        <aside className="agent-sidebar" aria-label="Agent stats">
+          <Card>
+            <CardHeader>
+              <CardTitle>Agent — live</CardTitle>
+              <Badge variant="accent">● LIVE</Badge>
+            </CardHeader>
+            <div className="sub" style={{ marginTop: 0 }}>Rule-based (no LLM) — picks one of 5 symbols a cycle, all-in with the $1,000 wallet.</div>
+            <div style={{ marginTop: 12 }}>
+              <div className="kv"><span className="k">Model</span><span className="v mono">rule-based (no LLM)</span></div>
+              <div className="kv"><span className="k">Tokens / cycle</span><span className="v mono">0</span></div>
+              <div className="kv"><span className="k">Loop</span><span className="v mono">every 60s</span></div>
+              <div className="kv"><span className="k">Last cycle</span><span className="v mono">{lastCycle ?? "…"}</span></div>
+              <div className="kv"><span className="k">Trades logged</span><span className="v mono">{trades.length}</span></div>
+              <div className="kv"><span className="k">Tool calls logged</span><span className="v mono">{activity.length}</span></div>
+            </div>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Wallet — $1,000 agent book</CardTitle>
+              {wallet ? (wallet.verification.ok ? <Badge variant="success">✓ VERIFIED</Badge> : <Badge variant="danger">✗ BROKEN</Badge>) : <Badge>…</Badge>}
+            </CardHeader>
+            <div className="big mono" style={{ fontSize: 28 }}>{wallet ? usd(wallet.balance) : "…"}</div>
+            <div style={{ marginTop: 10 }}>
+              <div className="kv"><span className="k">Started</span><span className="v mono">{wallet ? usd(wallet.startingBalance) : "…"}</span></div>
+              <div className="kv"><span className="k">Money in</span><span className="v mono">{wallet ? `+${usd(wallet.totals.totalIn)}` : "…"}</span></div>
+              <div className="kv"><span className="k">Money out</span><span className="v mono">{wallet ? `−${usd(wallet.totals.totalOut)}` : "…"}</span></div>
+              <div className="kv"><span className="k">Ledger entries</span><span className="v mono">{wallet ? wallet.entries.length : "…"}</span></div>
+            </div>
+            <div className="sub">Enforced server-side — a buy over the balance is blocked (402). Hash-chained, append-only.</div>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Portfolio — $100k seed book</CardTitle>
+              <Badge variant={portfolio && portfolio.totalPnlUsd >= 0 ? "success" : "danger"}>
+                {portfolio ? `${portfolio.totalPnlUsd >= 0 ? "+" : ""}${usd(portfolio.totalPnlUsd)} (${pct(portfolio.totalPnlPct)})` : "…"}
+              </Badge>
+            </CardHeader>
+            <div className="big mono" style={{ fontSize: 28 }}>{portfolio ? usd(portfolio.totalValue) : "…"}</div>
+            <div style={{ marginTop: 10 }}>
+              <div className="kv"><span className="k">Cash</span><span className="v mono">{portfolio ? usd(portfolio.cash) : "…"}</span></div>
+              <div className="kv"><span className="k">Invested</span><span className="v mono">{portfolio ? usd(portfolio.investedUsd) : "…"}</span></div>
+              <div className="kv"><span className="k">Day P&amp;L</span><span className={`v mono ${portfolio && portfolio.dayPnlUsd >= 0 ? "pos" : "neg"}`}>{portfolio ? `${portfolio.dayPnlUsd >= 0 ? "+" : ""}${usd(portfolio.dayPnlUsd)}` : "…"}</span></div>
+            </div>
+            <div className="sub">Seed demo book — separate from the wallet. Realised {portfolio ? usd(portfolio.realisedUsd) : "…"} • Unrealised {portfolio ? usd(portfolio.unrealisedUsd) : "…"}</div>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Universe — what the agent trades</CardTitle>
+              <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>BUY ≥2% dip • SELL ≥3% gain</span>
+            </CardHeader>
+            <div>
+              {universeRows.map((r) => (
+                <div key={r.symbol} className={`universe-row ${agentPick === r.symbol ? "picked" : ""}`}>
+                  <div><div className="sym"><b>{r.symbol}</b></div><div className="nm">{r.price ? r.price.name : "…"}</div></div>
+                  <div className="px mono">{r.price ? fmtPrice(r.price.price, r.price.currency) : "…"}</div>
+                  <div className={`chg ${r.price && r.price.changePct >= 0 ? "pos" : "neg"}`}>{r.price ? pct(r.price.changePct) : "…"}</div>
+                  <div className="pick-badge">
+                    {agentPick === r.symbol
+                      ? <Badge variant="accent">{agentPickKind} PICK</Badge>
+                      : r.vsCost !== null
+                        ? <span className={`mono ${r.vsCost >= 0 ? "pos" : "neg"}`} style={{ fontSize: 12 }}>{r.vsCost >= 0 ? "+" : ""}{r.vsCost.toFixed(1)}% vs cost</span>
+                        : <span style={{ fontSize: 12, color: "var(--foreground-subtle)" }}>no holding</span>}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="sub">{agentPick ? `Agent pick: ${agentPickKind} ${agentPick} — best of the 5 this cycle.` : "No symbol meets the 2% dip / 3% gain rule right now."}</div>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Recent trades</CardTitle>
+              <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>latest first</span>
+            </CardHeader>
+            {recentTrades.length === 0 ? <div className="sub">No trades logged yet.</div> : recentTrades.map((t) => (
+              <div key={t.id} className="kv">
+                <span className="k"><span className={`pill ${t.side === "BUY" ? "pill-buy" : "pill-sell"}`}>{t.side}</span> <b>{t.symbol}</b> {t.qty} @ <span className="mono">{fmtPrice(t.price, t.currency)}</span></span>
+                <span className="v mono">{fmtTime(t.time)}</span>
+              </div>
+            ))}
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Token usage</CardTitle>
+              <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>includes seed demo activity</span>
+            </CardHeader>
+            <div className="big mono" style={{ fontSize: 26 }}>{tokens ? tokens.totalTokens.toLocaleString() : "…"} <span style={{ fontSize: 14, color: "var(--foreground-muted)", fontWeight: 400 }}>tokens</span></div>
+            <div style={{ marginTop: 8 }}>
+              <div className="kv"><span className="k">Tool calls</span><span className="v mono">{tokens ? tokens.calls : "…"}</span></div>
+              <div className="kv"><span className="k">Trades</span><span className="v mono">{tokens ? tokens.trades : "…"}</span></div>
+              <div className="kv"><span className="k">Est. cost</span><span className="v mono">{tokens ? usd(tokens.estimatedCostUsd) : "…"}</span></div>
+            </div>
+            <div className="sub">New agent trades log 0 tokens (rule-based, no LLM) — the total above is mostly kept seed demo activity.</div>
+          </Card>
+        </aside>
+
+        <div className="chart-col">
+          <div className="chart-top">
+            <div>
+              <div className="chart-sym">
+                {chartPrice ? chartPrice.symbol : "—"} <span className="chart-name">{chartPrice ? chartPrice.name : ""}</span>
+              </div>
+              {chartPrice && (
+                <div className="chart-price mono">
+                  {fmtPrice(chartPrice.price, chartPrice.currency)}
+                  <span className={chartPrice.changePct >= 0 ? "pos" : "neg"}>{pct(chartPrice.changePct)} vs prev close</span>
+                </div>
+              )}
+            </div>
+            {chartPrice && (
+              chartPrice.symbol === "BTC-USD"
+                ? <Badge variant="accent">● LIVE — Bitcoin trades 24/7</Badge>
+                : chartPrice.currency === "INR"
+                  ? <Badge>SIMULATED — demo prices</Badge>
+                  : <Badge>FRIDAY-CLOSE REPLAY — US market closed Sun 29 Nov</Badge>
+            )}
+          </div>
+          <div className="picker" role="tablist" aria-label="Chart symbol">
+            {CHART_SYMBOLS.map((s) => {
+              const p = prices.find((x) => x.symbol === s);
+              return (
+                <button key={s} role="tab" aria-selected={chartSymbol === s} disabled={!p}
+                  className={`picker-btn ${chartSymbol === s ? "active" : ""}`}
+                  onClick={() => setChartSymbol(s)} title={p ? `${p.name} — ${fmtPrice(p.price, p.currency)}` : `${s} — no data yet`}>
+                  {s}
+                </button>
+              );
+            })}
+          </div>
+          <TradingChart price={chartPrice} theme={theme} />
+          {chartPrice && chartPrice.history && chartPrice.history.length >= 2 && (
+            <div className="chart-stats">
+              <span>Low <b className="mono">{fmtPrice(Math.min(...chartPrice.history), chartPrice.currency)}</b></span>
+              <span>High <b className="mono">{fmtPrice(Math.max(...chartPrice.history), chartPrice.currency)}</b></span>
+              <span>Prev close <b className="mono">{fmtPrice(chartPrice.prevClose, chartPrice.currency)}</b></span>
+              <span>{chartPrice.history.length} ticks • last tick is now, 1 min apart</span>
+              <span>Area chart — no OHLC data, so no fake candles. Data: GET /api/prices, no points invented.</span>
+            </div>
+          )}
+        </div>
+      </section>
+
 
       <main className="wrap">
         <p className="intro">
@@ -192,109 +294,29 @@ export default function Home() {
           {error ? <span style={{ color: "var(--destructive)" }}> API error: {error}</span> : ""}
         </p>
 
-        {/* Hero — the two books, clearly separate */}
-        <div className="hero">
-          <Card>
-            <CardHeader>
-              <CardTitle>Portfolio — $100k seed book</CardTitle>
-              <Badge variant={portfolio && portfolio.totalPnlUsd >= 0 ? "success" : "danger"}>
-                {portfolio ? `${portfolio.totalPnlUsd >= 0 ? "+" : ""}${usd(portfolio.totalPnlUsd)} (${pct(portfolio.totalPnlPct)})` : "…"}
-              </Badge>
-            </CardHeader>
-            <div className="big mono">{portfolio ? usd(portfolio.totalValue) : "…"}</div>
-            <div className="sub">Total value — cash + holdings. Seed demo book, separate from the wallet below.</div>
-            <div className="hero-stats">
-              <div><div className="stat-label">Cash</div><div className="stat-value mono">{portfolio ? usd(portfolio.cash) : "…"}</div></div>
-              <div><div className="stat-label">Invested</div><div className="stat-value mono">{portfolio ? usd(portfolio.investedUsd) : "…"}</div></div>
-              <div><div className="stat-label">Day P&amp;L</div><div className={`stat-value mono ${portfolio && portfolio.dayPnlUsd >= 0 ? "pos" : "neg"}`}>{portfolio ? `${portfolio.dayPnlUsd >= 0 ? "+" : ""}${usd(portfolio.dayPnlUsd)}` : "…"}</div></div>
-            </div>
-            <div className="hero-note">Realised {portfolio ? usd(portfolio.realisedUsd) : "…"} • Unrealised {portfolio ? usd(portfolio.unrealisedUsd) : "…"} • {portfolio?.holdings.length ?? 0} open positions</div>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>Wallet — $1,000 agent book</CardTitle>
-              {wallet ? (
-                wallet.verification.ok
-                  ? <Badge variant="success">✓ VERIFIED</Badge>
-                  : <Badge variant="danger">✗ BROKEN</Badge>
-              ) : <Badge>…</Badge>}
-            </CardHeader>
-            <div className="big mono">{wallet ? usd(wallet.balance) : "…"}</div>
-            <div className="sub">The agent trades from this balance — all-in buys use all of it. Enforced server-side.</div>
-            <div className="hero-stats">
-              <div><div className="stat-label">Started</div><div className="stat-value mono">{wallet ? usd(wallet.startingBalance) : "…"}</div></div>
-              <div><div className="stat-label">Money in</div><div className="stat-value mono">{wallet ? `+${usd(wallet.totals.totalIn)}` : "…"}</div></div>
-              <div><div className="stat-label">Money out</div><div className="stat-value mono">{wallet ? `−${usd(wallet.totals.totalOut)}` : "…"}</div></div>
-            </div>
-            <div className="hero-note">
-              {wallet ? wallet.entries.length : "…"} ledger entries, append-only and hash-chained (SHA-256) — change any
-              amount and the check turns BROKEN. {wallet && !wallet.verification.ok ? `Broken at seq ${wallet.verification.brokenAtSeq}: ${wallet.verification.reason}` : "Hash chain + all balances recomputed OK."} The 8 seed trades predate this wallet and are not in the ledger.
-            </div>
-          </Card>
-        </div>
-
-        {/* Chart + watchlist */}
+        {/* Watchlist — tap a row to chart it (scrolls to the chart on top) */}
         <section className="section">
-          <div className="two" style={{ gridTemplateColumns: "1.7fr 1fr" }}>
-            <Card className="chart-card">
-              <CardHeader>
-                <CardTitle>Price chart</CardTitle>
-                {chartPrice && (
-                  chartPrice.symbol === "BTC-USD"
-                    ? <Badge variant="accent">● LIVE — Bitcoin trades 24/7</Badge>
-                    : chartPrice.currency === "INR"
-                      ? <Badge>SIMULATED — demo prices</Badge>
-                      : <Badge>FRIDAY-CLOSE REPLAY — US market closed Sun 29 Nov</Badge>
-                )}
-              </CardHeader>
-              <div className="picker" role="tablist" aria-label="Chart symbol">
-                {CHART_SYMBOLS.map((s) => {
-                  const p = prices.find((x) => x.symbol === s);
-                  return (
-                    <button key={s} role="tab" aria-selected={chartSymbol === s} disabled={!p}
-                      className={`picker-btn ${chartSymbol === s ? "active" : ""}`}
-                      onClick={() => setChartSymbol(s)} title={p ? `${p.name} — ${fmtPrice(p.price, p.currency)}` : `${s} — no data yet`}>
-                      {s}
-                    </button>
-                  );
-                })}
-              </div>
-              {chartPrice && (
-                <div className="chart-head">
-                  <div>
-                    <div className="chart-sym">{chartPrice.symbol} <span className="chart-name">{chartPrice.name}</span></div>
-                    <div className="chart-price mono">{fmtPrice(chartPrice.price, chartPrice.currency)}
-                      <span className={chartPrice.changePct >= 0 ? "pos" : "neg"}>{pct(chartPrice.changePct)} vs prev close</span>
-                    </div>
-                  </div>
+          <Card>
+            <CardHeader>
+              <CardTitle>Watchlist</CardTitle>
+              <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>Tap a row to chart it</span>
+            </CardHeader>
+            <div className="watch-grid">
+              {prices.map((p) => (
+                <div className={`watch-row ${chartSymbol === p.symbol ? "selected" : ""}`} key={p.symbol}
+                  role="button" tabIndex={0}
+                  onClick={() => { setChartSymbol(p.symbol); document.getElementById("chart")?.scrollIntoView({ behavior: "smooth" }); }}
+                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") setChartSymbol(p.symbol); }}
+                  title={`Show ${p.symbol} on the chart`}>
+                  <div><div className="sym">{p.symbol}{chartSymbol === p.symbol ? <span className="dot-sel"> ●</span> : ""}</div><div className="nm">{p.name} • {p.currency}</div></div>
+                  <div className="px mono">{fmtPrice(p.price, p.currency)}</div>
+                  <div className={`chg ${p.changePct >= 0 ? "pos" : "neg"}`}>{pct(p.changePct)}</div>
+                  <div className="watch-spark"><Sparkline data={p.history} /></div>
                 </div>
-              )}
-              <PriceChart price={chartPrice} />
-              <div className="sub">Chart data: GET /api/prices — the symbol&apos;s real <code>history</code> array plus its current price. No points are invented. Hover the chart to inspect a point.</div>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle>Watchlist</CardTitle>
-                <span className="hint" style={{ fontSize: 12, color: "var(--foreground-muted)" }}>Tap a row to chart it</span>
-              </CardHeader>
-              <div>
-                {prices.map((p) => (
-                  <div className={`watch-row ${chartSymbol === p.symbol ? "selected" : ""}`} key={p.symbol}
-                    role="button" tabIndex={0} onClick={() => setChartSymbol(p.symbol)}
-                    onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") setChartSymbol(p.symbol); }}
-                    title={`Show ${p.symbol} on the chart`}>
-                    <div><div className="sym">{p.symbol}{chartSymbol === p.symbol ? <span className="dot-sel"> ●</span> : ""}</div><div className="nm">{p.name} • {p.currency}</div></div>
-                    <div className="px mono">{fmtPrice(p.price, p.currency)}</div>
-                    <div className={`chg ${p.changePct >= 0 ? "pos" : "neg"}`}>{pct(p.changePct)}</div>
-                    <div className="watch-spark"><Sparkline data={p.history} /></div>
-                  </div>
-                ))}
-                {prices.length === 0 && <div className="sub">Loading prices…</div>}
-              </div>
-            </Card>
-          </div>
+              ))}
+              {prices.length === 0 && <div className="sub">Loading prices…</div>}
+            </div>
+          </Card>
         </section>
 
         {/* Trades */}
