@@ -1,0 +1,9 @@
+# Trade Sprite agent — worker app, no public services / no port.
+# Runs node agent/index.js in a loop, trading against the live
+# dashboard at DASHBOARD_URL with the $1,000 virtual wallet.
+app = "trade-sprite-agent"
+primary_region = "sin"
+
+[env]
+  DASHBOARD_URL = "https://trade-sprite.fly.dev"
+  AGENT_INTERVAL_MS = "60000"
