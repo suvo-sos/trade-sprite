@@ -1,8 +1,20 @@
 #!/usr/bin/env node
 /**
- * Trade Sprite agent — Node.js, autonomous paper trading.
+ * Trade Sprite agent v2 — "Super Agent". Node.js, autonomous paper trading.
  *
  * Fly.io Hacksgiving 2026. Paper trades only. No real money, no brokerage.
+ *
+ * ARCHITECTURE (see agent/ARCHITECTURE.md — researched from ReAct + production
+ * trading-agent tool patterns): one cycle is one ReAct iteration:
+ *   OBSERVE  Full Data API (/api/agent/state) + live quotes (Yahoo) + news
+ *   THINK    Tool suite (agent/tools.js) over every candidate + a deep
+ *            multi-timeframe chart look at the picked symbol
+ *   DECIDE   The deterministic rule (pick-one) reads the tool observations;
+ *            the LLM is advisory only and never executes a trade by itself.
+ *            A BUY must pass the pre-trade gate (stop-loss risk check).
+ *   ACT      At most 1 trade per cycle, via POST /api/trades (wallet-enforced)
+ *   REFLECT  Journal the cycle, write the trade record, reduce context,
+ *            and — after a trade — sleep 5 minutes (wakeup, see below)
  *
  * PICK-ONE universe — exactly these 5 symbols, fixed by the user:
  *   TSLA — Tesla (car company)
@@ -20,20 +32,46 @@
  * PICK-ONE per cycle):
  *   Every cycle the agent fetches all 5 quotes, scores them on the same
  *   rule, and trades AT MOST ONE symbol — the best opportunity:
- *   - SELL candidates: a holding up >= 3% vs its average cost, ranked by
+ *   - TAKE-LOSS first: a holding at or below its recorded stop (set at
+ *     entry: just below the nearest support, else entry − 1.5× ATR) is
+ *     sold immediately — risk control.
+ *   - TAKE-PROFIT next: a holding up >= 3% vs its average cost, ranked by
  *     gain % (biggest gain first). A qualifying SELL takes priority over
  *     any BUY (exit first, free the cash).
  *   - BUY candidates: a symbol down >= 2% vs its previous close, ranked
- *     by dip % (biggest dip first).
+ *     by dip % (biggest dip first). Before a BUY fires, the pre-trade
+ *     gate runs: stop-loss (1.5× ATR) + risk-reward (target = next
+ *     resistance). The BUY is BLOCKED only if the stop-loss $ risk exceeds
+ *     20% of the wallet; a weak R:R is logged in the trade reason.
  *   - BUY uses ALL available cash (full buying power, no per-trade cap);
  *     SELL sells the ENTIRE holding.
  *   - If nothing qualifies, no trade — the ranking is logged so it is
  *     visible why (best BUY dip and best SELL gain, both under threshold).
  *   Never spends cash it doesn't have, never sells shares it doesn't
- *   hold. All 5 symbols trade in whole shares. (The BTC fractional-qty
- *   helpers remain in the code but are unused for this universe.)
+ *   hold. All 5 symbols trade in whole shares.
  *   Consequence: one dip buy can use the whole virtual cash balance,
  *   leaving nothing for other symbols until the position is sold.
+ *
+ * WAKEUP / SLEEP — after the agent places a trade it sleeps 5 minutes:
+ *   it writes cooldownUntil = now + 5 min into work/state.json (survives
+ *   restarts) and stops trading. Cycles during the cooldown only check
+ *   the clock. When the 5 minutes pass, the next cycle logs a WAKE event
+ *   ("5 min completed"), posts a `wake` activity entry, and resumes full
+ *   analysis. The wake input is a real event in the journal, not a hidden
+ *   timer. No external keep-alive: the agent's own loop wakes it.
+ *
+ * CONTEXT REDUCTION — after any trade (BUY, SELL, take-profit, take-loss)
+ *   the agent compacts its working context: it writes a short summary
+ *   (work/context.md + work/context.json — holdings, wallet, last trade +
+ *   reason, open TP/SL levels, key news) and clears the in-memory context
+ *   log and news cache. The episodic journal (cycles.jsonl, decisions.jsonl)
+ *   keeps the full history; the WORKING context stays small.
+ *
+ * TRADE DIRECTORY — one directory per trade, work/trades/<tradeId>/:
+ *   trade.md  (human-readable: why bought now / why sold, TP or SL hit,
+ *              news cited, tool readings, entry + exit + realised P&L)
+ *   data.json (structured). A SELL updates the matching BUY directory
+ *   with the exit, so the agent never forgets a buy/sell reason.
  *
  * Price honesty:
  *   - Primary source: Yahoo Finance chart API (no key needed).
@@ -63,13 +101,6 @@
  *   key, the analysis step calls OpenRouter and logs the REAL usage returned
  *   by the API; the trade decision itself is still the rule above.
  *
- *   NOTE (fixed 29 Nov 2026): POST /api/trades used to auto-append an
- *   activity entry claiming "claude-sonnet-4.5 (via OpenRouter)" with
- *   390 tokens for every trade. It now records the trade's real source:
- *   rule-based / 0 tokens unless the caller passes real LLM usage from
- *   an actual run (this agent forwards its llmAnalysis usage when one
- *   ran, and nothing when it didn't).
- *
  * Usage:
  *   node agent/index.js [--once] [--dry-run] [--interval-ms 60000]
  *                        [--dashboard http://localhost:3000]
@@ -81,6 +112,7 @@
  *      OPENROUTER_API_KEY (optional — LLM analysis; off by default)
  *      OPENROUTER_MODEL (default openai/gpt-4o-mini)
  *      BUY_DIP_PCT (default 2) / SELL_GAIN_PCT (default 3)
+ *      SLEEP_AFTER_TRADE_MS (default 300000 = 5 min)
  *   No per-trade cap: a BUY uses ALL available cash (see decide()).
  *
  * Virtual wallet book ($1,000, hash-chained ledger — see
@@ -109,10 +141,10 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import * as Tools from "./tools.js";
 
 // PICK-ONE universe — exactly these 5, in the user's listed order.
-// All are whole-share equities/ETF; `crypto` is false for all of them
-// (the BTC fractional helpers below are kept but unused for this list).
+// All are whole-share equities/ETF; `crypto` is false for all of them.
 const SYMBOLS = [
   { symbol: "TSLA", name: "Tesla Inc.", crypto: false, decimals: 0 },
   { symbol: "NVDA", name: "NVIDIA Corp.", crypto: false, decimals: 0 },
@@ -123,6 +155,7 @@ const SYMBOLS = [
 
 const BUY_DIP_PCT = Number(process.env.BUY_DIP_PCT || 2); // buy when down >= this % vs prev close
 const SELL_GAIN_PCT = Number(process.env.SELL_GAIN_PCT || 3); // sell when up >= this % vs avg cost
+const SLEEP_AFTER_TRADE_MS = Number(process.env.SLEEP_AFTER_TRADE_MS || 5 * 60 * 1000); // 5 min wakeup
 // No per-trade cap (MAX_TRADE_USD removed at the user's request): a BUY
 // uses ALL available cash. The only limits left are the hard guards —
 // never spend more than the cash on hand, never go negative, never sell
@@ -146,14 +179,17 @@ const INTERVAL_MS = Number(intervalFlag || process.env.AGENT_INTERVAL_MS || 6000
 // the whole trail, not just the dashboard:
 //   work/cycles.jsonl     one JSON line per cycle (quotes, ranking, decision)
 //   work/decisions.jsonl  one JSON line per trade decision (with news cited)
-//   work/state.json       last cycle summary (always current)
+//   work/state.json       last cycle summary + cooldownUntil + open trades
+//   work/context.md/.json compacted working context after each trade
 //   work/news/<SYM>.json  cached Firecrawl headlines per symbol (30 min)
+//   work/trades/<id>/     one directory per trade (trade.md + data.json)
 // ---------------------------------------------------------------------------
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORK_DIR = process.env.AGENT_WORK_DIR || path.join(__dirname, "work");
 function ensureWorkDir() {
   try {
     fs.mkdirSync(path.join(WORK_DIR, "news"), { recursive: true });
+    fs.mkdirSync(path.join(WORK_DIR, "trades"), { recursive: true });
   } catch { /* journaling is best-effort; a cycle never fails over it */ }
 }
 function journal(file, record) {
@@ -161,9 +197,129 @@ function journal(file, record) {
     fs.appendFileSync(path.join(WORK_DIR, file), JSON.stringify(record) + "\n");
   } catch { /* best-effort */ }
 }
+
+// Persistent agent state (survives restarts): the post-trade sleep
+// (cooldownUntil) and the open trades (symbol -> { tradeId, entry, qty,
+// stop, target }). Loaded once at startup, written by saveState().
+let agentState = { cooldownUntil: 0, openTrades: {} };
+function loadAgentState() {
+  try {
+    const s = JSON.parse(fs.readFileSync(path.join(WORK_DIR, "state.json"), "utf-8"));
+    agentState = {
+      cooldownUntil: typeof s.cooldownUntil === "number" ? s.cooldownUntil : 0,
+      openTrades: s.openTrades && typeof s.openTrades === "object" ? s.openTrades : {},
+    };
+  } catch { agentState = { cooldownUntil: 0, openTrades: {} }; }
+}
 function saveState(state) {
   try {
-    fs.writeFileSync(path.join(WORK_DIR, "state.json"), JSON.stringify(state, null, 2));
+    fs.writeFileSync(
+      path.join(WORK_DIR, "state.json"),
+      JSON.stringify({ ...state, cooldownUntil: agentState.cooldownUntil, openTrades: agentState.openTrades }, null, 2),
+    );
+  } catch { /* best-effort */ }
+}
+
+// ---------------------------------------------------------------------------
+// Working context (in-memory) — the current cycle's observations + the last
+// few cycle one-liners. This is what the LLM prompt is built from. After a
+// trade it is REDUCED to a short summary (see reduceContext): the full
+// history stays in the journal files, the working context stays small.
+// ---------------------------------------------------------------------------
+let contextLog = [];
+function reduceContext(afterTrade) {
+  const before = contextLog.length;
+  const summary = {
+    reducedAt: new Date().toISOString(),
+    afterTrade: afterTrade ? `${afterTrade.side} ${afterTrade.qty} ${afterTrade.symbol} @ $${afterTrade.price}` : null,
+    walletBalance: afterTrade?.walletAfter ?? null,
+    openTrades: agentState.openTrades,
+    recentCycles: contextLog.slice(-3),
+  };
+  try {
+    fs.writeFileSync(path.join(WORK_DIR, "context.json"), JSON.stringify(summary, null, 2));
+    const lines = [
+      "# Agent context (compacted after a trade)",
+      "",
+      `- Reduced: ${new Date().toISOString()} — ${before} cycle entries -> summary`,
+      afterTrade ? `- Last trade: ${afterTrade.side} ${afterTrade.qty} ${afterTrade.symbol} @ $${afterTrade.price} (id ${afterTrade.id})` : "- Last trade: none",
+      afterTrade?.walletAfter !== undefined && afterTrade?.walletAfter !== null ? `- Wallet after: $${afterTrade.walletAfter}` : "",
+      `- Open positions: ${Object.keys(agentState.openTrades).length ? Object.entries(agentState.openTrades).map(([sym, t]) => `${sym} ${t.qty} @ $${t.entry} (stop $${t.stop}, target $${t.target})`).join("; ") : "none"}`,
+      `- Recent cycles: ${contextLog.slice(-3).join(" | ") || "none"}`,
+      "",
+      "Full history lives in cycles.jsonl / decisions.jsonl / trades/.",
+    ].filter(Boolean);
+    fs.writeFileSync(path.join(WORK_DIR, "context.md"), lines.join("\n") + "\n");
+  } catch { /* best-effort */ }
+  contextLog = [];
+  newsCache.clear();
+  log(`  context reduced: ${before} entries -> summary (context.md) + news cache cleared`);
+}
+
+// ---------------------------------------------------------------------------
+// Trade directory — one folder per trade, work/trades/<tradeId>/:
+//   trade.md  human-readable reason (why bought now / why sold, TP or SL,
+//             news cited, tool readings, entry + exit + realised P&L)
+//   data.json structured record. A SELL updates the matching BUY folder.
+// ---------------------------------------------------------------------------
+function writeTradeDir(trade, info) {
+  const dir = path.join(WORK_DIR, "trades", String(trade.id));
+  const data = {
+    id: trade.id,
+    symbol: trade.symbol,
+    side: trade.side,
+    qty: trade.qty,
+    price: trade.price,
+    totalUsd: trade.totalUsd,
+    time: trade.time,
+    reason: info.reason,
+    newsCited: info.newsCited || [],
+    tools: info.tools || {},
+    stop: info.stop ?? null,
+    target: info.target ?? null,
+    exitKind: info.exitKind ?? null,
+    status: "open",
+  };
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "data.json"), JSON.stringify(data, null, 2));
+    const md = [
+      `# ${trade.side} ${trade.qty} ${trade.symbol} @ $${trade.price}`,
+      "",
+      `- Trade id: ${trade.id}`,
+      `- Time: ${trade.time}`,
+      `- Total: $${trade.totalUsd}`,
+      `- Reason: ${info.reason}`,
+      info.stop !== undefined && info.stop !== null ? `- Stop-loss: $${info.stop} (set at entry)` : "",
+      info.target !== undefined && info.target !== null ? `- Target: $${info.target}` : "",
+      info.tools && Object.keys(info.tools).length ? `- Tools: ${Object.entries(info.tools).map(([k, v]) => `${k}: ${typeof v === "object" ? v.summary || JSON.stringify(v) : v}`).join(" | ")}` : "",
+      info.newsCited?.length ? `- News cited: ${info.newsCited.map((t) => `"${t}"`).join("; ")}` : "",
+      "",
+      "## Exit",
+      "",
+      "Not exited yet.",
+      "",
+    ].filter(Boolean);
+    fs.writeFileSync(path.join(dir, "trade.md"), md.join("\n") + "\n");
+  } catch { /* best-effort */ }
+  return dir;
+}
+
+function closeTradeDir(openTrade, sellTrade, realisedUsd) {
+  const dir = path.join(WORK_DIR, "trades", String(openTrade.tradeId));
+  try {
+    const dataPath = path.join(dir, "data.json");
+    const data = JSON.parse(fs.readFileSync(dataPath, "utf-8"));
+    data.status = "closed";
+    data.exit = { tradeId: sellTrade.id, side: sellTrade.side, qty: sellTrade.qty, price: sellTrade.price, totalUsd: sellTrade.totalUsd, time: sellTrade.time, exitKind: sellTrade.exitKind || "take-profit", realisedUsd };
+    fs.writeFileSync(dataPath, JSON.stringify(data, null, 2));
+    const mdPath = path.join(dir, "trade.md");
+    const md = fs.readFileSync(mdPath, "utf-8").replace("Not exited yet.", [
+      `- Exit: SELL ${sellTrade.qty} @ $${sellTrade.price} on ${sellTrade.time} (${sellTrade.exitKind || "take-profit"})`,
+      `- Realised P&L: $${realisedUsd.toFixed(2)}`,
+      `- Exit reason: ${sellTrade.reason || ""}`,
+    ].join("\n"));
+    fs.writeFileSync(mdPath, md);
   } catch { /* best-effort */ }
 }
 
@@ -213,7 +369,7 @@ async function getNews(def) {
 if (args.includes("--help") || args.includes("-h")) {
   console.log("Usage: node agent/index.js [--once] [--dry-run] [--interval-ms N] [--dashboard URL]");
   console.log("Env: DASHBOARD_URL, AGENT_INTERVAL_MS, DRY_RUN, FINNHUB_API_KEY,");
-  console.log("     BUY_DIP_PCT, SELL_GAIN_PCT");
+  console.log("     BUY_DIP_PCT, SELL_GAIN_PCT, SLEEP_AFTER_TRADE_MS (default 300000)");
   console.log("     OPENROUTER_API_KEY, OPENROUTER_MODEL");
   console.log("     FIRECRAWL_API_KEY (news; off when unset), AGENT_WORK_DIR (default agent/work/)");
   console.log("     No per-trade cap: BUY uses ALL available cash; SELL sells the whole holding.");
@@ -381,10 +537,11 @@ async function getPortfolio() {
 }
 
 // ---------------------------------------------------------------------------
-// INNER API — GET /api/agent/state: one call for the whole book (portfolio
-// + wallet + per-holding performance + recent trades + prices). Preferred
-// over the separate /api/portfolio + /api/wallet calls; falls back to them
-// if the endpoint is missing (e.g. dashboard deploy lagging behind).
+// FULL DATA API — GET /api/agent/state: one call for the whole book AND the
+// whole market picture (portfolio + wallet + per-holding performance +
+// recent trades + prices + chart block). Preferred over the separate
+// /api/portfolio + /api/wallet calls; falls back to them if the endpoint
+// is missing (e.g. dashboard deploy lagging behind).
 // ---------------------------------------------------------------------------
 async function getAgentState() {
   const { data } = await fetchJson(`${DASHBOARD_URL}/api/agent/state`);
@@ -470,9 +627,11 @@ async function postActivity({ tool, model, promptTokens, completionTokens, laten
 // ---------------------------------------------------------------------------
 // Optional LLM analysis (only when OPENROUTER_API_KEY is set).
 // Advisory only — the rule below still makes the trade decision.
-// Returns real usage or null.
+// Returns real usage or null. The prompt is built from the REDUCED
+// working context (last few cycle one-liners) + the tool observations,
+// never the full journal.
 // ---------------------------------------------------------------------------
-async function llmAnalysis(quotes, holdings, newsDigest = "") {
+async function llmAnalysis(quotes, holdings, newsDigest = "", toolDigest = "") {
   const key = process.env.OPENROUTER_API_KEY;
   if (!key) return null;
   const model = process.env.OPENROUTER_MODEL || "openai/gpt-4o-mini";
@@ -482,6 +641,8 @@ async function llmAnalysis(quotes, holdings, newsDigest = "") {
       return `${q.symbol}: $${q.price} (prev close $${q.prevClose}), holding ${h ? `${h.qty} @ avg $${h.avgPrice}` : "none"}`;
     });
     const newsBlock = newsDigest ? `\nLatest headlines (Firecrawl news):\n${newsDigest}` : "";
+    const toolBlock = toolDigest ? `\nTool readings:\n${toolDigest}` : "";
+    const contextBlock = contextLog.length ? `\nRecent context:\n${contextLog.slice(-5).join("\n")}` : "";
     const { data } = await fetchJson("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
       headers: {
@@ -494,7 +655,7 @@ async function llmAnalysis(quotes, holdings, newsDigest = "") {
         model,
         messages: [
           { role: "system", content: "You are a paper-trading assistant. Reply in one short sentence per stock: BUY, SELL or HOLD and why. No real money is involved." },
-          { role: "user", content: `Quotes (TSLA, NVDA, ANT, GLD, AAPL — paper trading, Friday-close replay, US market closed):\n${lines.join("\n")}${newsBlock}\nRule: score all 5, SELL first if a holding is up >=3% vs avg cost, else BUY the biggest dip >=2% vs prev close. At most 1 trade.` },
+          { role: "user", content: `Quotes (TSLA, NVDA, ANT, GLD, AAPL — paper trading, Friday-close replay, US market closed):\n${lines.join("\n")}${newsBlock}${toolBlock}${contextBlock}\nRule: score all 5, SELL first if a holding is up >=3% vs avg cost or at its stop-loss, else BUY the biggest dip >=2% vs prev close. At most 1 trade.` },
         ],
         max_tokens: 300,
       }),
@@ -514,13 +675,14 @@ async function llmAnalysis(quotes, holdings, newsDigest = "") {
 
 // ---------------------------------------------------------------------------
 // PICK-ONE decision — score all 5 symbols on the same rule, trade at most
-// one. SELL priority: a qualifying SELL (holding up >= 3% vs avg cost,
-// ranked by gain %) beats any BUY. Otherwise the best BUY (biggest dip
-// >= 2% vs prev close) wins. Every outcome logs the full ranking so the
-// pick — or the no-trade — is auditable.
+// one. Priority: (0) TAKE-LOSS — a holding at/below its recorded stop;
+// (1) TAKE-PROFIT — a holding up >= 3% vs avg cost, ranked by gain %;
+// (2) BUY — biggest dip >= 2% vs prev close. Every outcome logs the full
+// ranking so the pick — or the no-trade — is auditable. `stops` maps
+// symbol -> { stop, tradeId } from the open-trade records.
 // ---------------------------------------------------------------------------
 
-function decide(quotes, portfolio) {
+function decide(quotes, portfolio, stops = {}) {
   const holdings = {};
   for (const h of portfolio.holdings || []) holdings[h.symbol] = h;
   const cash = portfolio.cash ?? 0;
@@ -544,7 +706,31 @@ function decide(quotes, portfolio) {
       .map((s) => `${s.q.symbol} ${s.dipPct >= 0 ? "+" : ""}${s.dipPct.toFixed(1)}% dip${s.gainPct === null ? "" : `, ${s.gainPct >= 0 ? "+" : ""}${s.gainPct.toFixed(1)}% vs cost`}`)
       .join("; ");
 
-  // 1) SELL first — biggest gain among qualifying holdings wins.
+  // 0) TAKE-LOSS first — risk control: a holding at or below the stop set
+  // at its entry (entry − 1.5× ATR) is sold immediately.
+  const stopCandidates = scored
+    .filter((s) => s.holding && stops[s.q.symbol] && s.q.price <= stops[s.q.symbol].stop)
+    .sort((a, b) => (a.q.price - stops[a.q.symbol].stop) - (b.q.price - stops[b.q.symbol].stop));
+  if (stopCandidates.length > 0) {
+    const s = stopCandidates[0];
+    const qty = Math.max(minQty(s.def), roundQty(s.def, s.holding.qty));
+    const qtyStr = fmtQty(s.def, qty);
+    const stop = stops[s.q.symbol];
+    return {
+      symbol: s.q.symbol,
+      side: "SELL",
+      qty,
+      price: s.q.price,
+      exitKind: "take-loss",
+      reason:
+        `SELL ${qtyStr} ${s.q.symbol} @ $${s.q.price} — TAKE-LOSS: price hit the stop $${stop.stop} set at entry $${stop.entry} (${stop.basis === "support" ? "just below support" : "entry − 1.5× ATR"}) ` +
+        `— loss ${(s.gainPct !== null ? s.gainPct.toFixed(1) : "?")}% vs avg cost $${s.holding.avgPrice}, all-out. Others: ${others(s.q.symbol)}; price: ${s.sourceNote}`,
+      detail: `PICK: SELL ${s.q.symbol} (TAKE-LOSS at stop $${stop.stop}) — ${ranking}`,
+      ranking,
+    };
+  }
+
+  // 1) TAKE-PROFIT — biggest gain among qualifying holdings wins.
   const sellCandidates = scored
     .filter((s) => s.holding && s.gainPct >= SELL_GAIN_PCT)
     .sort((a, b) => b.gainPct - a.gainPct);
@@ -557,6 +743,7 @@ function decide(quotes, portfolio) {
       side: "SELL",
       qty,
       price: s.q.price,
+      exitKind: "take-profit",
       reason:
         `SELL ${qtyStr} ${s.q.symbol} @ $${s.q.price} — picked: biggest gain +${s.gainPct.toFixed(1)}% vs avg cost $${s.holding.avgPrice} ` +
         `(>=${SELL_GAIN_PCT}% take-profit rule, all-out — entire holding; SELL beats any BUY). Others: ${others(s.q.symbol)}; price: ${s.sourceNote}`,
@@ -607,21 +794,137 @@ function decide(quotes, portfolio) {
 }
 
 // ---------------------------------------------------------------------------
-// One cycle
+// Tool suite (THINK phase) — runs the trader tools over every candidate on
+// real 1-year daily candles from /api/prices (server-cached 60s). One
+// compact log line per symbol + one `tool_suite` activity entry per cycle
+// (not one per tool — the Agent chat stays readable; the detail lives in
+// the log + cycles.jsonl).
+// ---------------------------------------------------------------------------
+async function runToolSuite(quotes, newsBySymbol, walletBalance) {
+  const obs = {};
+  const lines = [];
+  for (const s of SYMBOLS) {
+    const q = quotes.find((x) => x.symbol === s.symbol);
+    if (!q) continue;
+    let candles = [];
+    try {
+      const { data } = await fetchJson(`${DASHBOARD_URL}/api/prices?symbol=${s.symbol}&timeframe=1y`);
+      candles = data.candles || [];
+    } catch (err) {
+      log(`  tools ${s.symbol}: chart fetch failed (${err.message}) — tools skipped for this symbol`);
+      continue;
+    }
+    const news = newsBySymbol[s.symbol] || [];
+    const catalysts = Tools.newsCatalysts(news);
+    const qtyEst = Math.floor(walletBalance / q.price) || 0;
+    const trend = Tools.marketTrend(candles);
+    const vol = Tools.volumeTool(candles);
+    const liq = Tools.liquidityTool(candles, q.price, qtyEst);
+    const volat = Tools.volatilityTool(candles);
+    const inst = Tools.institutionalActivity(candles, catalysts.count);
+    const sr = Tools.supportResistance(candles);
+    obs[s.symbol] = { candles, trend, volume: vol, liquidity: liq, volatility: volat, institutional: inst, supportResistance: sr, catalysts };
+    lines.push(`${s.symbol}: ${trend.ok ? `trend ${trend.trend} ${trend.score}` : "trend n/a"} | ${vol.ok ? `vol ${vol.ratio}x${vol.spike ? " SPIKE" : ""}` : "vol n/a"} | ${volat.ok ? `ATR ${volat.atrPct}%` : "ATR n/a"} | ${sr.ok ? `S $${sr.support} / R $${sr.resistance}` : "S/R n/a"} | ${inst.ok ? `inst ${inst.score} (${inst.verdict}, PROXY)` : "inst n/a"} | catalysts: ${catalysts.kinds.join(",") || "none"}`);
+  }
+  for (const l of lines) log(`  tools ${l}`);
+  if (lines.length) {
+    await postActivity({
+      tool: "tool_suite",
+      model: RULE_MODEL,
+      promptTokens: 0,
+      completionTokens: 0,
+      latencyMs: 0,
+      status: "ok",
+      summary: `Tool suite (${Tools.TOOLS.length} tools) — ${lines.join(" || ")}`,
+    });
+  }
+  return obs;
+}
+
+// Deep multi-timeframe look at the picked symbol: 1m/5m/10m/1h/1y candles
+// from /api/prices, combined into one signal + a conflict flag.
+async function deepChartLook(symbol) {
+  const perTf = {};
+  for (const tf of ["1m", "5m", "10m", "1h", "1y"]) {
+    try {
+      const { data } = await fetchJson(`${DASHBOARD_URL}/api/prices?symbol=${symbol}&timeframe=${tf}`);
+      if (data.candles?.length) perTf[tf] = data.candles;
+    } catch { /* one timeframe failing must not kill the look */ }
+  }
+  const sig = Tools.chartSignals(perTf);
+  if (sig.ok) log(`  chart ${symbol}: ${sig.summary}`);
+  else log(`  chart ${symbol}: ${sig.summary}`);
+  return sig;
+}
+
+// Pre-trade gate for a BUY: stop-loss (1.5x ATR) + risk-reward (target =
+// next resistance, else +3% TP). BLOCKS only when the stop-loss $ risk
+// exceeds 20% of the wallet; a weak R:R is logged in the trade reason.
+function preTradeGate(decision, obs, walletBalance) {
+  const o = obs[decision.symbol];
+  if (!o) return { ok: true, stop: null, target: null, note: "no tool data — gate skipped" };
+  const stop = Tools.stopLoss(decision.price, o.candles, walletBalance, decision.qty, o.supportResistance.ok ? o.supportResistance.support : null);
+  const target = o.supportResistance.ok && o.supportResistance.resistance > decision.price
+    ? o.supportResistance.resistance
+    : +(decision.price * (1 + SELL_GAIN_PCT / 100)).toFixed(2);
+  const rr = stop.ok ? Tools.riskReward(decision.price, stop.stop, target) : { ok: false, summary: "no stop — no R:R" };
+  const note = [
+    stop.ok ? stop.summary : "stop: n/a",
+    rr.ok ? rr.summary : "R:R: n/a",
+    `target $${target}`,
+  ].join(" | ");
+  log(`  gate ${decision.symbol}: ${note}`);
+  if (stop.ok && stop.block) return { ok: false, stop, target, rr, note };
+  return { ok: true, stop: stop.ok ? stop : null, target, rr, note };
+}
+
+// ---------------------------------------------------------------------------
+// One cycle — ReAct: OBSERVE -> THINK -> DECIDE -> ACT -> REFLECT.
 // ---------------------------------------------------------------------------
 
 async function runCycle(n) {
   log(`--- cycle ${n} ---`);
-  // INNER API first: one call for the whole book. Falls back to the
-  // separate /api/portfolio + /api/wallet calls if it is unavailable.
+
+  // WAKEUP: after a trade the agent sleeps 5 min. During the cooldown the
+  // cycle only checks the clock. When the 5 minutes pass, the next cycle
+  // logs a WAKE event ("5 min completed") and resumes full analysis.
+  if (agentState.cooldownUntil && Date.now() < agentState.cooldownUntil) {
+    const leftSec = Math.ceil((agentState.cooldownUntil - Date.now()) / 1000);
+    log(`  sleeping (post-trade cooldown — wakes in ${leftSec}s, at ${new Date(agentState.cooldownUntil).toISOString()})`);
+    journal("cycles.jsonl", { cycle: n, time: ts(), sleeping: true, wakesInSec: leftSec });
+    return;
+  }
+  if (agentState.cooldownUntil && Date.now() >= agentState.cooldownUntil) {
+    agentState.cooldownUntil = 0;
+    log(`  WAKE — 5 min completed, resuming full analysis`);
+    await postActivity({
+      tool: "wake",
+      model: RULE_MODEL,
+      promptTokens: 0,
+      completionTokens: 0,
+      latencyMs: 0,
+      status: "ok",
+      summary: "WAKE — 5 min post-trade sleep completed, re-evaluating the 5-symbol universe",
+    });
+  }
+
+  // OBSERVE — Full Data API first: one call for the whole book AND the
+  // whole market picture. Falls back to the separate /api/portfolio +
+  // /api/wallet calls if it is unavailable.
   let portfolio;
   let wallet;
+  let fullState = null;
   try {
     const state = await getAgentState();
+    fullState = state;
     portfolio = state.portfolio;
     wallet = { balance: state.wallet.balance, entries: state.wallet.entries, verified: state.wallet.verified };
+    if (state.chart) {
+      const chartLines = Object.entries(state.chart).map(([sym, c]) => `${sym} trend ${c.trend} ${c.trendScore} | ATR ${c.atrPct}% | S $${c.support} / R $${c.resistance}${c.volumeSpike ? " | VOL SPIKE" : ""}`);
+      log(`  full data API: chart — ${chartLines.join(" || ")}`);
+    }
   } catch (err) {
-    log(`  inner API /api/agent/state failed (${err.message}) — falling back to /api/portfolio + /api/wallet`);
+    log(`  full data API /api/agent/state failed (${err.message}) — falling back to /api/portfolio + /api/wallet`);
     try {
       portfolio = await getPortfolio();
     } catch (err2) {
@@ -722,12 +1025,38 @@ async function runCycle(n) {
     });
   }
 
+  // THINK — run the trader tool suite over every candidate.
+  const toolObs = await runToolSuite(quotes, newsBySymbol, wallet.balance);
+  const toolDigest = Object.entries(toolObs).map(([sym, o]) => {
+    const parts = [];
+    if (o.trend.ok) parts.push(`trend ${o.trend.trend} ${o.trend.score}`);
+    if (o.volume.ok) parts.push(`vol ${o.volume.ratio}x${o.volume.spike ? " SPIKE" : ""}`);
+    if (o.volatility.ok) parts.push(`ATR ${o.volatility.atrPct}%`);
+    if (o.supportResistance.ok) parts.push(`S $${o.supportResistance.support}/R $${o.supportResistance.resistance}`);
+    if (o.institutional.ok) parts.push(`inst ${o.institutional.score} (PROXY)`);
+    if (o.catalysts.count) parts.push(`catalysts: ${o.catalysts.kinds.join(",")}`);
+    return `${sym}: ${parts.join(", ") || "no tool data"}`;
+  }).join("\n");
+
+  // DECIDE — the rule reads the quotes + the open-trade stops.
   const holdings = {};
   for (const h of portfolio.holdings || []) holdings[h.symbol] = h;
-  const decision = decide(quotes, portfolio);
+  const stops = {};
+  for (const [sym, t] of Object.entries(agentState.openTrades)) {
+    if (typeof t.stop === "number") stops[sym] = t;
+  }
+  const decision = decide(quotes, portfolio, stops);
+
+  // Deep multi-timeframe look at the picked symbol (or the best candidate
+  // when there is no trade) — the agent "sees" the chart across timeframes.
+  let chartSig = null;
+  const lookSymbol = decision.noTrade
+    ? [...quotes].sort((a, b) => ((a.price - a.prevClose) / a.prevClose) - ((b.price - b.prevClose) / b.prevClose))[0]?.symbol
+    : decision.symbol;
+  if (lookSymbol) chartSig = await deepChartLook(lookSymbol);
 
   // Optional LLM analysis (advisory; decision stays with the rule).
-  const llm = await llmAnalysis(quotes, holdings, newsDigest);
+  const llm = await llmAnalysis(quotes, holdings, newsDigest, toolDigest);
   await postActivity({
     tool: "analyze_stock",
     model: llm ? llm.model : RULE_MODEL,
@@ -736,13 +1065,13 @@ async function runCycle(n) {
     latencyMs: 0,
     status: "ok",
     summary: llm
-      ? `Analysed ${quotes.map((q) => q.symbol).join(", ")}: ${decision.detail}. LLM: ${llm.text}${newsDigest ? ` News: ${newsDigestLines.join(" | ")}` : ""}`
-      : `Analysed ${quotes.map((q) => q.symbol).join(", ")} (rule-based, no LLM): ${decision.detail}${newsDigest ? ` News: ${newsDigestLines.join(" | ")}` : ""}`,
+      ? `Analysed ${quotes.map((q) => q.symbol).join(", ")}: ${decision.detail}. LLM: ${llm.text}${newsDigest ? ` News: ${newsDigestLines.join(" | ")}` : ""}${chartSig?.ok ? ` Chart: ${chartSig.summary}` : ""}`
+      : `Analysed ${quotes.map((q) => q.symbol).join(", ")} (rule-based, no LLM): ${decision.detail}${newsDigest ? ` News: ${newsDigestLines.join(" | ")}` : ""}${chartSig?.ok ? ` Chart: ${chartSig.summary}` : ""}`,
   });
 
-  // Journal the cycle to the work directory (quotes, ranking, decision,
-  // news) and refresh state.json — the agent's own paper trail on disk.
-  journal("cycles.jsonl", {
+  // REFLECT (journal) — the cycle goes to the work directory with the
+  // ranking, the tool readings, and the news.
+  const cycleRecord = {
     cycle: n,
     time: ts(),
     walletBalance: wallet.balance,
@@ -750,8 +1079,21 @@ async function runCycle(n) {
     quotes: quotes.map((q) => ({ symbol: q.symbol, price: q.price, prevClose: q.prevClose, source: q.source })),
     holdings: (portfolio.holdings || []).map((h) => ({ symbol: h.symbol, qty: h.qty, avgPrice: h.avgPrice, currentPrice: h.currentPrice, unrealisedUsd: h.unrealisedUsd })),
     decision: decision.detail,
+    tools: Object.fromEntries(Object.entries(toolObs).map(([sym, o]) => [sym, {
+      trend: o.trend.ok ? `${o.trend.trend} ${o.trend.score}` : null,
+      volumeRatio: o.volume.ok ? o.volume.ratio : null,
+      atrPct: o.volatility.ok ? o.volatility.atrPct : null,
+      support: o.supportResistance.ok ? o.supportResistance.support : null,
+      resistance: o.supportResistance.ok ? o.supportResistance.resistance : null,
+      institutionalProxy: o.institutional.ok ? o.institutional.score : null,
+      catalysts: o.catalysts.kinds,
+    }])),
+    chartSignals: chartSig?.ok ? chartSig.summary : null,
     news: newsBySymbol,
-  });
+  };
+  journal("cycles.jsonl", cycleRecord);
+  contextLog.push(`cycle ${n}: ${decision.detail.slice(0, 160)}`);
+  if (contextLog.length > 20) contextLog = contextLog.slice(-20);
   saveState({
     lastCycle: n,
     lastCycleAt: ts(),
@@ -766,6 +1108,27 @@ async function runCycle(n) {
     log(`  ${decision.detail}`);
     return;
   }
+
+  // Pre-trade gate for a BUY: stop-loss risk check (hard block) + R:R.
+  let gate = null;
+  if (decision.side === "BUY") {
+    gate = preTradeGate(decision, toolObs, wallet.balance);
+    if (!gate.ok) {
+      log(`  GATE BLOCKED the BUY: ${gate.note} — no trade this cycle`);
+      await postActivity({
+        tool: "pre_trade_gate",
+        model: RULE_MODEL,
+        promptTokens: 0,
+        completionTokens: 0,
+        latencyMs: 0,
+        status: "error",
+        summary: `BUY ${decision.symbol} BLOCKED by pre-trade gate: ${gate.note}`,
+      });
+      return;
+    }
+    decision.reason += ` Tools: ${gate.note}.`;
+  }
+
   log(`  DECISION: ${decision.detail}`);
   const result = await postTrade(decision, llm);
   if (!result) {
@@ -796,24 +1159,79 @@ async function runCycle(n) {
   } else {
     log(`  WARNING: trade posted but the server returned no wallet entry — check the wallet ledger`);
   }
+
+  // REFLECT (trade) — trade directory + open-trade records + context
+  // reduction + the 5-minute sleep (wakeup).
+  const tradeInfo = {
+    reason: decision.reason,
+    newsCited: (newsBySymbol[trade.symbol] || []).map((x) => x.title),
+    tools: toolObs[trade.symbol] ? {
+      trend: toolObs[trade.symbol].trend.summary,
+      volume: toolObs[trade.symbol].volume.summary,
+      volatility: toolObs[trade.symbol].volatility.summary,
+      supportResistance: toolObs[trade.symbol].supportResistance.summary,
+      institutional: toolObs[trade.symbol].institutional.summary,
+      chartSignals: chartSig?.summary,
+    } : {},
+    stop: gate?.stop?.stop ?? null,
+    target: gate?.target ?? (decision.side === "BUY" ? +(decision.price * (1 + SELL_GAIN_PCT / 100)).toFixed(2) : null),
+    exitKind: decision.exitKind ?? null,
+  };
+  writeTradeDir(trade, tradeInfo);
+  if (decision.side === "BUY") {
+    agentState.openTrades[trade.symbol] = {
+      tradeId: trade.id,
+      entry: trade.price,
+      qty: trade.qty,
+      stop: tradeInfo.stop,
+      basis: gate?.stop?.basis ?? null,
+      atr: gate?.stop?.atr ?? null,
+      target: tradeInfo.target,
+    };
+    log(`  open trade recorded: ${trade.symbol} ${trade.qty} @ $${trade.price}, stop $${tradeInfo.stop ?? "n/a"}, target $${tradeInfo.target ?? "n/a"}`);
+  } else {
+    // SELL — close the matching BUY folder with the exit + realised P&L.
+    const open = agentState.openTrades[trade.symbol];
+    if (open) {
+      const realisedUsd = trade.totalUsd - open.qty * open.entry;
+      closeTradeDir(open, { ...trade, exitKind: decision.exitKind, reason: decision.reason }, realisedUsd);
+      log(`  trade ${open.tradeId} closed (${decision.exitKind || "sell"}): realised P&L $${realisedUsd.toFixed(2)}`);
+      delete agentState.openTrades[trade.symbol];
+    }
+  }
   journal("decisions.jsonl", {
     cycle: n,
     time: ts(),
-    trade: { id: trade.id, symbol: trade.symbol, side: trade.side, qty: trade.qty, price: trade.price, totalUsd: trade.totalUsd },
+    trade: { id: trade.id, symbol: trade.symbol, side: trade.side, qty: trade.qty, price: trade.price, totalUsd: trade.totalUsd, exitKind: decision.exitKind ?? null },
     reason: decision.reason,
     newsCited: (newsBySymbol[trade.symbol] || []).map((x) => x.title),
     walletAfter: walletEntry ? walletEntry.balanceAfter : null,
   });
+  // Sleep 5 minutes after a trade, then wake with a "5 min completed" input.
+  agentState.cooldownUntil = Date.now() + SLEEP_AFTER_TRADE_MS;
+  saveState({
+    lastCycle: n,
+    lastCycleAt: ts(),
+    lastDecision: decision.detail,
+    walletBalance: wallet.balance,
+    portfolioTotal: portfolio.totalValue,
+    holdings: portfolio.holdings || [],
+    news: newsBySymbol,
+  });
+  log(`  sleeping ${SLEEP_AFTER_TRADE_MS / 1000}s after the trade — next cycle wakes with "5 min completed"`);
+  reduceContext({ ...trade, walletAfter: walletEntry ? walletEntry.balanceAfter : null });
 }
 
 // ---------------------------------------------------------------------------
 
 async function main() {
   ensureWorkDir();
-  log(`Trade Sprite agent starting — dashboard ${DASHBOARD_URL}, interval ${INTERVAL_MS}ms, dry-run=${DRY_RUN}, once=${ONCE}`);
-  log(`Symbols (PICK-ONE): ${SYMBOLS.map((s) => s.symbol).join(", ")} — score all 5 each cycle, trade at most 1 | SELL gain >= ${SELL_GAIN_PCT}% (priority, ALL-OUT) | BUY dip >= ${BUY_DIP_PCT}% (biggest dip, ALL-IN full WALLET cash) | no per-trade cap | cash = wallet balance ($1,000 start)`);
+  loadAgentState();
+  log(`Trade Sprite agent v2 starting — dashboard ${DASHBOARD_URL}, interval ${INTERVAL_MS}ms, dry-run=${DRY_RUN}, once=${ONCE}`);
+  log(`Symbols (PICK-ONE): ${SYMBOLS.map((s) => s.symbol).join(", ")} — score all 5 each cycle, trade at most 1 | TAKE-LOSS at stop (entry - 1.5x ATR) | SELL gain >= ${SELL_GAIN_PCT}% (priority, ALL-OUT) | BUY dip >= ${BUY_DIP_PCT}% (biggest dip, ALL-IN full WALLET cash) | no per-trade cap | cash = wallet balance ($1,000 start)`);
   log(`Price source: ${process.env.FINNHUB_API_KEY ? "Finnhub (key set)" : "Yahoo Finance (no key)"} | LLM analysis: ${process.env.OPENROUTER_API_KEY ? "OpenRouter (key set)" : "OFF — rule-based, 0 tokens"}`);
-  log(`News: ${FIRECRAWL_API_KEY ? "Firecrawl (key set, 30-min cache per symbol)" : "OFF — no FIRECRAWL_API_KEY"} | Work dir: ${WORK_DIR} (cycles.jsonl, decisions.jsonl, state.json, news/) | Inner API: GET /api/agent/state`);
+  log(`News: ${FIRECRAWL_API_KEY ? "Firecrawl (key set, 30-min cache per symbol)" : "OFF — no FIRECRAWL_API_KEY"} | Work dir: ${WORK_DIR} (cycles.jsonl, decisions.jsonl, state.json, news/, trades/, context.md) | Full Data API: GET /api/agent/state | Tools: ${Tools.TOOLS.map((t) => t.name).join(", ")}`);
+  log(`Wakeup: sleep ${SLEEP_AFTER_TRADE_MS / 1000}s after each trade, wake with "5 min completed" | Open trades on disk: ${Object.keys(agentState.openTrades).join(", ") || "none"}${agentState.cooldownUntil ? ` | sleeping until ${new Date(agentState.cooldownUntil).toISOString()}` : ""}`);
   let n = 0;
   for (;;) {
     n += 1;

@@ -23,6 +23,8 @@ export interface RealCandle {
   high: number;
   low: number;
   close: number;
+  /** Real traded volume for the candle (Yahoo quote.volume), when present. */
+  volume?: number;
 }
 
 export interface RealPrice {
@@ -82,7 +84,7 @@ const UA = { "User-Agent": "TradeSprite-Dashboard/1.0 (paper trading)" };
 interface YahooResult {
   meta: { regularMarketPrice?: number; regularMarketTime?: number; chartPreviousClose?: number };
   timestamp?: number[];
-  indicators?: { quote?: { open?: (number | null)[]; high?: (number | null)[]; low?: (number | null)[]; close?: (number | null)[] }[] };
+  indicators?: { quote?: { open?: (number | null)[]; high?: (number | null)[]; low?: (number | null)[]; close?: (number | null)[]; volume?: (number | null)[] }[] };
 }
 
 async function fetchYahoo(symbol: string, range: string, interval: string): Promise<YahooResult> {
@@ -105,12 +107,14 @@ function candlesFrom(result: YahooResult): RealCandle[] {
     const open = q.open?.[i];
     const high = q.high?.[i];
     const low = q.low?.[i];
+    const volume = q.volume?.[i];
     out.push({
       time: ts[i],
       open: typeof open === "number" ? open : close,
       high: typeof high === "number" ? high : close,
       low: typeof low === "number" ? low : close,
       close,
+      volume: typeof volume === "number" && volume > 0 ? volume : undefined,
     });
   }
   return out;
@@ -169,11 +173,12 @@ function aggregateCandles(candles: RealCandle[], bucketSeconds: number): RealCan
     const t = Math.floor(c.time / bucketSeconds) * bucketSeconds;
     const b = buckets.get(t);
     if (!b) {
-      buckets.set(t, { time: t, open: c.open, high: c.high, low: c.low, close: c.close });
+      buckets.set(t, { time: t, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume });
     } else {
       b.high = Math.max(b.high, c.high);
       b.low = Math.min(b.low, c.low);
       b.close = c.close;
+      if (typeof c.volume === "number") b.volume = (b.volume ?? 0) + c.volume;
     }
   }
   return [...buckets.values()].sort((a, b) => a.time - b.time);
