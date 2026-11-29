@@ -45,6 +45,29 @@ export interface RealPrice {
   stale: boolean;
 }
 
+/** Chart timeframes the dashboard offers. Yahoo has no 10m interval, so
+ *  10m candles are built by aggregating real 5m candles (2 → 1) — still
+ *  real data, never invented. */
+export type Timeframe = "1m" | "5m" | "10m" | "1h" | "1y";
+export const TIMEFRAMES: Timeframe[] = ["1m", "5m", "10m", "1h", "1y"];
+
+export interface ChartData {
+  symbol: string;
+  timeframe: Timeframe;
+  price: number;
+  prevClose: number;
+  history: number[];
+  historyTimes: number[];
+  candles: RealCandle[];
+  source: "live" | "replay";
+  historyKind: string;
+  asOf: string;
+  stale: boolean;
+  /** Set when the requested timeframe had no real data (e.g. 1m for a
+   *  closed market) and daily closes were shown instead — honest label. */
+  fallbackNote?: string;
+}
+
 export const YAHOO_SYMBOLS = [
   "BTC-USD",
   "AAPL",
@@ -139,6 +162,126 @@ async function fetchSymbol(symbol: string): Promise<RealPrice> {
     asOf: new Date(last.time * 1000).toISOString(),
     stale: false,
   };
+}
+
+/** Aggregate real candles into wider buckets (e.g. 5m → 10m).
+ *  open = first open, high = max high, low = min low, close = last close. */
+function aggregateCandles(candles: RealCandle[], bucketSeconds: number): RealCandle[] {
+  const buckets = new Map<number, RealCandle>();
+  for (const c of candles) {
+    const t = Math.floor(c.time / bucketSeconds) * bucketSeconds;
+    const b = buckets.get(t);
+    if (!b) {
+      buckets.set(t, { time: t, open: c.open, high: c.high, low: c.low, close: c.close });
+    } else {
+      b.high = Math.max(b.high, c.high);
+      b.low = Math.min(b.low, c.low);
+      b.close = c.close;
+    }
+  }
+  return [...buckets.values()].sort((a, b) => a.time - b.time);
+}
+
+/** Prev close from real daily candles (closes[-2]), same rule as the
+ *  default fetch — Yahoo's meta.chartPreviousClose is inconsistent. */
+async function dailyPrevClose(symbol: string): Promise<number | null> {
+  try {
+    const daily = candlesFrom(await fetchYahoo(symbol, "5d", "1d"));
+    return daily.length >= 2 ? daily[daily.length - 2].close : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Daily candles (1 month) — the honest fallback when an intraday
+ *  timeframe has no data because the market is closed. */
+async function dailyCandles(symbol: string): Promise<RealCandle[]> {
+  return candlesFrom(await fetchYahoo(symbol, "1mo", "1d"));
+}
+
+/**
+ * Real Yahoo candles for one symbol + timeframe.
+ * - 1m: 1-day / 1-minute intraday (BTC 24/7; equities fall back to daily
+ *   closes with a note when the market is closed — no intraday data exists).
+ * - 5m: the default — BTC live intraday, equities daily closes.
+ * - 10m: real 5m candles aggregated 2 → 1 (Yahoo has no 10m interval).
+ * - 1h: 5-day / 60-minute candles (BTC 24/7; equities = last 5 trading days).
+ * - 1y: 1-year / daily candles.
+ * Never invents candles: if an intraday fetch returns < 2 candles, the
+ * daily closes are shown instead with fallbackNote set.
+ */
+export async function fetchChartData(symbol: string, timeframe: Timeframe): Promise<ChartData> {
+  const isBtc = symbol === "BTC-USD";
+  let candles: RealCandle[] = [];
+  let historyKind = "daily";
+  let source: "live" | "replay" = "replay";
+  let fallbackNote: string | undefined;
+
+  try {
+    if (timeframe === "1y") {
+      candles = candlesFrom(await fetchYahoo(symbol, "1y", "1d"));
+      historyKind = "daily";
+    } else if (timeframe === "1h") {
+      candles = candlesFrom(await fetchYahoo(symbol, "5d", "60m"));
+      historyKind = "intraday-1h";
+      if (candles.length >= 2 && isBtc) source = "live";
+    } else if (timeframe === "1m" || timeframe === "10m") {
+      const interval = timeframe === "1m" ? "1m" : "5m";
+      candles = candlesFrom(await fetchYahoo(symbol, "1d", interval));
+      historyKind = timeframe === "1m" ? "intraday-1m" : "intraday-10m";
+      if (timeframe === "10m" && candles.length >= 2) candles = aggregateCandles(candles, 600);
+      if (candles.length >= 2 && isBtc) source = "live";
+    }
+  } catch {
+    // Intraday fetch failed (e.g. market closed) — fall through to the
+    // daily fallback below instead of failing the chart.
+    candles = [];
+  }
+
+  if (timeframe !== "5m" && candles.length < 2) {
+    // No intraday data (market closed, or Yahoo returned nothing) — show
+    // the real daily closes instead and say so, never an empty chart.
+    candles = await dailyCandles(symbol);
+    historyKind = "daily";
+    source = "replay";
+    fallbackNote = `No ${timeframe} data — market closed. Showing real daily closes instead (last close ${candles.length ? new Date(candles[candles.length - 1].time * 1000).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric" }) : "n/a"}).`;
+  }
+
+  if (timeframe === "5m") {
+    // Default view = the same data as getRealPrices() for this symbol.
+    const p = await fetchSymbol(symbol);
+    return {
+      symbol, timeframe, price: p.price, prevClose: p.prevClose,
+      history: p.history, historyTimes: p.historyTimes, candles: p.candles,
+      source: p.source, historyKind: p.historyKind, asOf: p.asOf, stale: p.stale,
+    };
+  }
+
+  if (candles.length < 2) throw new Error(`${symbol} ${timeframe}: not enough real candles`);
+  const last = candles[candles.length - 1];
+  const prevClose = timeframe === "1y"
+    ? candles[candles.length - 2].close
+    : (await dailyPrevClose(symbol)) ?? candles[candles.length - 2].close;
+  return {
+    symbol, timeframe, price: last.close, prevClose,
+    history: candles.map((c) => c.close),
+    historyTimes: candles.map((c) => c.time),
+    candles, source, historyKind,
+    asOf: new Date(last.time * 1000).toISOString(),
+    stale: false, fallbackNote,
+  };
+}
+
+// 60s cache per symbol+timeframe for chart data.
+const tfCache = new Map<string, { at: number; data: ChartData }>();
+
+export async function getChartData(symbol: string, timeframe: Timeframe): Promise<ChartData> {
+  const key = `${symbol}:${timeframe}`;
+  const hit = tfCache.get(key);
+  if (hit && Date.now() - hit.at < 60_000) return hit.data;
+  const data = await fetchChartData(symbol, timeframe);
+  tfCache.set(key, { at: Date.now(), data });
+  return data;
 }
 
 // 60s cache: { fetchedAt, bySymbol }

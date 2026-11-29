@@ -33,6 +33,11 @@ export default function Home() {
   const [now, setNow] = useState(new Date());
   const [error, setError] = useState("");
   const [chartSymbol, setChartSymbol] = useState("BTC-USD");
+  const TIMEFRAMES = ["1m", "5m", "10m", "1h", "1y"] as const;
+  type Timeframe = typeof TIMEFRAMES[number];
+  const [timeframe, setTimeframe] = useState<Timeframe>("5m");
+  interface TfData { candles?: ChartCandle[]; history: number[]; historyTimes?: number[]; source?: "live" | "replay"; historyKind?: string; asOf?: string; fallbackNote?: string; }
+  const [chartTf, setChartTf] = useState<TfData | null>(null);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [view, setView] = useState<"agent" | "stats">("agent");
   const [showHelp, setShowHelp] = useState(false);
@@ -95,6 +100,37 @@ export default function Home() {
     const id = setInterval(load, 3000);
     return () => { cancelled = true; clearInterval(id); };
   }, []);
+
+  // Chart timeframe data: real Yahoo candles for the chosen symbol +
+  // timeframe (1m/10m intraday, 1h hourly, 1y daily). Refreshed every
+  // 60s — the server caches Yahoo for 60s, so polling faster is pointless.
+  useEffect(() => {
+    let cancelled = false;
+    const loadTf = async () => {
+      try {
+        const r = await fetch(`/api/prices?symbol=${chartSymbol}&timeframe=${timeframe}`).then((r) => r.json());
+        if (!cancelled && r.candles) setChartTf(r);
+      } catch { /* keep the previous timeframe data */ }
+    };
+    setChartTf(null);
+    loadTf();
+    const id = setInterval(loadTf, 60000);
+    return () => { cancelled = true; clearInterval(id); };
+  }, [chartSymbol, timeframe]);
+
+  // The chart shows the timeframe data when it has arrived; until then it
+  // falls back to the default 5m/daily candles from the main prices fetch.
+  const chartForChart: Price | undefined = chartPrice
+    ? {
+        ...chartPrice,
+        candles: chartTf?.candles ?? chartPrice.candles,
+        history: chartTf?.history ?? chartPrice.history,
+        historyTimes: chartTf?.historyTimes ?? chartPrice.historyTimes,
+        source: chartTf?.source ?? chartPrice.source,
+        historyKind: (chartTf?.historyKind as Price["historyKind"]) ?? chartPrice.historyKind,
+        asOf: chartTf?.asOf ?? chartPrice.asOf,
+      }
+    : undefined;
 
   const promptShare = tokens && tokens.totalTokens ? (tokens.totalPrompt / tokens.totalTokens) * 100 : 0;
   const latestTrade = trades[trades.length - 1];
@@ -179,11 +215,16 @@ export default function Home() {
   // Chart labels from the REAL price row: BTC is live intraday, equities
   // are the real Friday 27 Nov 2026 close (replay), stale rows are labelled.
   const chartAsOf = chartPrice?.asOf ? new Date(chartPrice.asOf).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric" }) : null;
+  const tfCandleCount = chartTf?.candles?.length ?? chartPrice?.candles?.length ?? chartPrice?.history.length ?? 0;
+  // Label follows the TIMEFRAME data's source, not the header price's:
+  // 1y daily candles are history ("replay") even for BTC, while 1m/10m/1h
+  // BTC intraday is genuinely live.
+  const tfSource = chartTf?.source ?? chartPrice?.source;
   const chartDataLabel = chartPrice
-    ? chartPrice.source === "live"
-      ? `Live — ${chartPrice.candles?.length ?? chartPrice.history.length} × 5-min candles, last ${chartAsOf ?? ""}`
-      : chartPrice.source === "replay"
-        ? `${chartPrice.candles?.length ?? chartPrice.history.length} daily candles • last close ${chartAsOf ?? ""} (real Yahoo data)`
+    ? tfSource === "live"
+      ? `${timeframe} • Live — ${tfCandleCount} candles, last ${chartAsOf ?? ""}`
+      : tfSource === "replay"
+        ? `${timeframe} • ${tfCandleCount} candles • last close ${chartAsOf ?? ""} (real Yahoo data)`
         : "Last good price — Yahoo unreachable"
     : "";
 
@@ -199,7 +240,6 @@ export default function Home() {
         <div className="topbar-inner">
           <div className="brand">
             <span className="brand-name">Trade <span>Sprite</span></span>
-            <Badge>PAPER TRADING • REAL PRICES (YAHOO)</Badge>
           </div>
           <div className="topbar-right">
             <span className="live"><span className="dot" /> LIVE — every 3s</span>
@@ -233,30 +273,9 @@ export default function Home() {
 {error ? <div className="sub" style={{ color: "var(--destructive)" }}>API error: {error}</div> : ""}
 
                     {view === "agent" && (<>
-            {/* Agent status — real, never faked LIVE */}
-            <Card>
-              <CardHeader>
-                <CardTitle>Agent — {agentLive ? "live" : "stopped"}</CardTitle>
-                {agentLive ? <Badge variant="accent">● LIVE</Badge> : <Badge variant="danger">■ STOPPED</Badge>}
-              </CardHeader>
-              <div className="sub" style={{ marginTop: 0 }}>
-                {agentLive
-                  ? "Rule-based agent running right now — one cycle every 60s, picks one of 5 symbols, all-in with the $1,000 wallet."
-                  : "The agent machine is currently stopped (Fly trial limit), so it is not trading right now — the chat below shows the last real cycles, not a live feed."}
-              </div>
-              <div style={{ marginTop: 12 }}>
-                <div className="kv"><span className="k">Model</span><span className="v mono">{agentModelLabel}</span></div>
-                <div className="kv"><span className="k">Tokens / cycle</span><span className="v mono">0 (rule-based)</span></div>
-                <div className="kv"><span className="k">Loop</span><span className="v mono">every 60s</span></div>
-                <div className="kv"><span className="k">Last real cycle</span><span className="v mono">{lastAgentCycle ?? "no live cycle yet"}</span></div>
-                <div className="kv"><span className="k">Current pick</span><span className="v mono">{agentPick ? `${agentPickKind} ${agentPick}` : "none — no rule met"}</span></div>
-                <div className="kv"><span className="k">Agent trades (real)</span><span className="v mono">{agentTrades.length}</span></div>
-                <div className="kv"><span className="k">Agent tool calls (real)</span><span className="v mono">{agentActivity.length}</span></div>
-              </div>
-              <div className="sub">Rule: score all 5 symbols each cycle — SELL first if a holding is up ≥3% vs its average cost (biggest gain wins), else BUY the biggest dip ≥2% vs prev close. At most 1 trade per cycle, all-in buy, all-out sell. The LLM (OpenRouter free model) is advisory only — the rule decides.</div>
-            </Card>
-
-            {/* Agent chat — read-only feed of what the agent actually did */}
+            {/* Agent chat — read-only feed of what the agent actually did.
+                Agent stats (status, model, tokens, cycles, tool calls) live
+                in the Stats view now, not here. */}
             <Card>
               <CardHeader>
                 <CardTitle>Agent chat</CardTitle>
@@ -287,37 +306,57 @@ export default function Home() {
           </>)}
 
           {view === "stats" && (<>
-{/* Wallet — money in / out */}
+            {/* Agent stats — status, model, cycles, tool calls (moved here
+                from the Agent view; the Agent view keeps only the chat). */}
             <Card>
               <CardHeader>
-                <CardTitle>Wallet — $1,000 agent book</CardTitle>
+                <CardTitle>Agent stats</CardTitle>
+                {agentLive ? <Badge variant="accent">● LIVE</Badge> : <Badge variant="danger">■ STOPPED</Badge>}
+              </CardHeader>
+              <div className="sub" style={{ marginTop: 0 }}>
+                {agentLive
+                  ? "Rule-based agent running right now — one cycle every 60s, picks one of 5 symbols, all-in with the $1,000 wallet."
+                  : "The agent machine is currently stopped (Fly trial limit), so it is not trading right now — the chat in the Agent view shows the last real cycles, not a live feed."}
+              </div>
+              <div style={{ marginTop: 12 }}>
+                <div className="kv"><span className="k">Model</span><span className="v mono">{agentModelLabel}</span></div>
+                <div className="kv"><span className="k">Tokens / cycle</span><span className="v mono">0 (rule-based)</span></div>
+                <div className="kv"><span className="k">Loop</span><span className="v mono">every 60s</span></div>
+                <div className="kv"><span className="k">Last real cycle</span><span className="v mono">{lastAgentCycle ?? "no live cycle yet"}</span></div>
+                <div className="kv"><span className="k">Cycles run</span><span className="v mono">{agentActivity.filter((a) => a.tool === "analyze_stock").length}</span></div>
+                <div className="kv"><span className="k">Current pick</span><span className="v mono">{agentPick ? `${agentPickKind} ${agentPick}` : "none — no rule met"}</span></div>
+                <div className="kv"><span className="k">Agent trades (real)</span><span className="v mono">{agentTrades.length}</span></div>
+                <div className="kv"><span className="k">Agent tool calls (real)</span><span className="v mono">{agentActivity.length}</span></div>
+                {tokens && Object.entries(tokens.byTool).sort((a, b) => b[1].calls - a[1].calls).map(([tool, v]) => (
+                  <div key={tool} className="kv"><span className="k">{tool}</span><span className="v mono">×{v.calls} calls</span></div>
+                ))}
+              </div>
+              <div className="sub">Rule: score all 5 symbols each cycle — SELL first if a holding is up ≥3% vs its average cost (biggest gain wins), else BUY the biggest dip ≥2% vs prev close. At most 1 trade per cycle, all-in buy, all-out sell. The LLM (OpenRouter free model) is advisory only — the rule decides.</div>
+            </Card>
+
+            {/* Wallet & Portfolio — ONE box now. They are the same $1,000
+                book: the wallet balance is the portfolio cash, invested is
+                what the agent actually bought with it. */}
+            <Card>
+              <CardHeader>
+                <CardTitle>Wallet &amp; Portfolio</CardTitle>
                 {wallet ? (wallet.verification.ok ? <Badge variant="success">✓ VERIFIED</Badge> : <Badge variant="danger">✗ BROKEN</Badge>) : <Badge>…</Badge>}
               </CardHeader>
-              <div className="big mono" style={{ fontSize: 28 }}>{wallet ? usd(wallet.balance) : "…"}</div>
+              <div className="big mono" style={{ fontSize: 28 }}>{portfolio ? usd(portfolio.totalValue) : "…"}</div>
+              <div className="sub">One book — the wallet is the portfolio. Total = cash + invested.</div>
               <div style={{ marginTop: 10 }}>
+                <div className="kv"><span className="k">Cash (wallet balance)</span><span className="v mono">{portfolio ? usd(portfolio.cash) : "…"}</span></div>
+                <div className="kv"><span className="k">Invested</span><span className="v mono">{portfolio ? usd(portfolio.investedUsd) : "…"}</span></div>
+                <div className="kv"><span className="k">Total P&amp;L</span><span className={`v mono ${portfolio && portfolio.totalPnlUsd >= 0 ? "pos" : "neg"}`}>{portfolio ? `${portfolio.totalPnlUsd >= 0 ? "+" : ""}${usd(portfolio.totalPnlUsd)} (${pct(portfolio.totalPnlPct)})` : "…"}</span></div>
+                <div className="kv"><span className="k">Day P&amp;L</span><span className={`v mono ${portfolio && portfolio.dayPnlUsd >= 0 ? "pos" : "neg"}`}>{portfolio ? `${portfolio.dayPnlUsd >= 0 ? "+" : ""}${usd(portfolio.dayPnlUsd)}` : "…"}</span></div>
+                <div className="kv"><span className="k">Realised</span><span className="v mono">{portfolio ? usd(portfolio.realisedUsd) : "…"}</span></div>
+                <div className="kv"><span className="k">Unrealised</span><span className="v mono">{portfolio ? usd(portfolio.unrealisedUsd) : "…"}</span></div>
                 <div className="kv"><span className="k">Started</span><span className="v mono">{wallet ? usd(wallet.startingBalance) : "…"}</span></div>
                 <div className="kv"><span className="k">Money in</span><span className="v mono">{wallet ? `+${usd(wallet.totals.totalIn)}` : "…"}</span></div>
                 <div className="kv"><span className="k">Money out</span><span className="v mono">{wallet ? `−${usd(wallet.totals.totalOut)}` : "…"}</span></div>
                 <div className="kv"><span className="k">Ledger entries</span><span className="v mono">{wallet ? wallet.entries.length : "…"}</span></div>
               </div>
-              <div className="sub">Enforced server-side — a buy over the balance is blocked (402). Hash-chained, append-only. Every deduction and addition below is a real ledger entry.</div>
-            </Card>
-
-            {/* Portfolio summary — the money picture in one place */}
-            <Card>
-              <CardHeader>
-                <CardTitle>Portfolio — $1,000 real book</CardTitle>
-                <Badge variant={portfolio && portfolio.totalPnlUsd >= 0 ? "success" : "danger"}>
-                  {portfolio ? `${portfolio.totalPnlUsd >= 0 ? "+" : ""}${usd(portfolio.totalPnlUsd)} (${pct(portfolio.totalPnlPct)})` : "…"}
-                </Badge>
-              </CardHeader>
-              <div className="big mono" style={{ fontSize: 28 }}>{portfolio ? usd(portfolio.totalValue) : "…"}</div>
-              <div style={{ marginTop: 10 }}>
-                <div className="kv"><span className="k">Cash</span><span className="v mono">{portfolio ? usd(portfolio.cash) : "…"}</span></div>
-                <div className="kv"><span className="k">Invested</span><span className="v mono">{portfolio ? usd(portfolio.investedUsd) : "…"}</span></div>
-                <div className="kv"><span className="k">Day P&amp;L</span><span className={`v mono ${portfolio && portfolio.dayPnlUsd >= 0 ? "pos" : "neg"}`}>{portfolio ? `${portfolio.dayPnlUsd >= 0 ? "+" : ""}${usd(portfolio.dayPnlUsd)}` : "…"}</span></div>
-              </div>
-              <div className="sub">Real book — cash is the $1,000 wallet. Realised {portfolio ? usd(portfolio.realisedUsd) : "…"} • Unrealised {portfolio ? usd(portfolio.unrealisedUsd) : "…"}</div>
+              <div className="sub">Enforced server-side — a buy over the balance is blocked (402). Hash-chained, append-only. Every deduction and addition is a real ledger entry below.</div>
             </Card>
 
             {/* Universe */}
@@ -386,7 +425,7 @@ export default function Home() {
                 {(!portfolio || portfolio.holdings.length === 0) && <div className="sub">No open positions yet.</div>}
               </div>
             </Card>
-{/* Token usage — lives in the Agent tab (it is agent tool use) */}
+{/* Token usage — lives here in Stats with the other agent stats */}
             <Card>
               <CardHeader>
                 <CardTitle>Token usage</CardTitle>
@@ -441,14 +480,6 @@ export default function Home() {
             </Card>
           </>)}
 
-{/* Footer — always visible */}
-          <footer>
-            Trade Sprite — Fly.io Hacksgiving 2026 entry. Paper trading only, no real money,
-            no brokerage, no investment advice. Prices: real Yahoo Finance data (BTC live,
-            US/Indian Friday 27 Nov 2026 close replay). Data: GET /api/portfolio, /api/trades, /api/activity, /api/prices,
-            /api/tokens, /api/wallet, /api/wallet/verify • Agent writes: POST /api/trades, POST /api/activity,
-            POST /api/wallet/entry (see README.md).
-          </footer>
         </aside>
 
         <div className="chart-col">
@@ -484,14 +515,25 @@ export default function Home() {
               );
             })}
           </div>
-          <TradingChart price={chartPrice} theme={theme} />
+          <div className="tf-row" role="tablist" aria-label="Chart timeframe">
+            <span className="tf-label">Timeframe</span>
+            {TIMEFRAMES.map((tf) => (
+              <button key={tf} role="tab" aria-selected={timeframe === tf}
+                className={`picker-btn ${timeframe === tf ? "active" : ""}`}
+                onClick={() => setTimeframe(tf)}
+                title={tf === "1m" ? "1-minute intraday (BTC live; equities fall back to daily closes when the market is closed)" : tf === "5m" ? "5-minute intraday (default)" : tf === "10m" ? "10-minute candles, built from real 5-minute candles" : tf === "1h" ? "Hourly candles, last 5 trading days" : "Daily candles, last 1 year"}>
+                {tf}
+              </button>
+            ))}
+          </div>
+          <TradingChart price={chartForChart} theme={theme} />
           {chartPrice && chartPrice.history && chartPrice.history.length >= 2 && (
             <div className="chart-stats">
-              <span>Low <b className="mono">{fmtPrice(Math.min(...chartPrice.history), chartPrice.currency)}</b></span>
-              <span>High <b className="mono">{fmtPrice(Math.max(...chartPrice.history), chartPrice.currency)}</b></span>
+              <span>Low <b className="mono">{fmtPrice(Math.min(...(chartForChart?.history ?? chartPrice.history)), chartPrice.currency)}</b></span>
+              <span>High <b className="mono">{fmtPrice(Math.max(...(chartForChart?.history ?? chartPrice.history)), chartPrice.currency)}</b></span>
               <span>Prev close <b className="mono">{fmtPrice(chartPrice.prevClose, chartPrice.currency)}</b></span>
               <span>{chartDataLabel}</span>
-              <span>{chartPrice.candles && chartPrice.candles.length >= 2 ? "Real Yahoo OHLC candles — no points invented." : "Area chart — real Yahoo closes. Data: GET /api/prices (Yahoo Finance), no points invented."}</span>
+              {chartTf?.fallbackNote && <span>{chartTf.fallbackNote}</span>}
             </div>
           )}
         </div>
