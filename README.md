@@ -1,181 +1,118 @@
-# Trade Sprite — Live Dashboard
+# Trade Sprite
 
-Paper-trading stock agent for **Fly.io Hacksgiving 2026**.
-A public dashboard where anyone can see the agent work live: what stocks it
-bought, at what price, when, why — and which tool it used, with full token usage.
+[![Live Dashboard](https://img.shields.io/badge/dashboard-live-0070F3)](https://trade-sprite.fly.dev/)
+[![Fly.io Hacksgiving 2026](https://img.shields.io/badge/Fly.io-Hacksgiving%202026-8B5CF6)](https://fly.io/hacksgiving/)
+[![Paper Trading](https://img.shields.io/badge/trading-paper%20only-22C55E)](https://github.com/suvo-sos/trade-sprite)
 
-> **Demo only. Simulated prices. No real money, no brokerage, no real trades.**
-> Prices are simulated for the hackathon demo (US market is closed on Sunday
-> 29 Nov 2026), and the page is labelled as such everywhere. Nothing here is
-> investment advice.
+An autonomous stock trading agent that lives on a Fly Sprite. It starts with a virtual **$1,000** and trades real prices, one pick at a time, around the clock.
 
-## Run
+**Live dashboard:** https://trade-sprite.fly.dev/
+
+## The mission
+
+Grow the starting $1,000 as much as possible. The money is for people in need. When the portfolio crosses a target, a gift goes to people in need.
+
+| Order | Target | Status |
+| --- | --- | --- |
+| 1st | $1,500 | Next |
+| 2nd | $2,000 | Locked |
+| 3rd | $3,000 | Locked |
+| 4th | $5,000 | Locked |
+| 5th | $10,000 | Locked |
+| 6th | $100,000 | Locked |
+
+The agent checks every target each cycle. The moment one is crossed, it posts a milestone entry and records it, so the gift moment is never missed.
+
+## How it trades
+
+One cycle every 60 seconds. Each cycle it scores all 5 symbols on the same rule and trades at most one, the best opportunity.
+
+**The universe (pick one):**
+
+| Symbol | What it is |
+| --- | --- |
+| TSLA | Tesla, the car company |
+| NVDA | Nvidia, AI chips |
+| ANT | Anthropic, the Claude maker (public since 19 Nov 2026, IPO priced $83, Nasdaq: ANT) |
+| GLD | SPDR Gold Shares, the gold commodity |
+| AAPL | Apple |
+
+**The rule:**
+
+1. **Take-loss first.** A holding at or below its recorded stop is sold at once. The stop is set at entry, just below support.
+2. **Take-profit next.** A holding up 3% or more vs its average cost is sold, biggest gain first.
+3. **Buy the dip.** Otherwise the biggest dip of 2% or more vs the previous close wins. The buy uses all available cash.
+4. **Nothing qualifies, no trade.** The full ranking is logged, so it is always visible why.
+
+Buys are all in, sells are all out. The agent never spends cash it does not have and never sells shares it does not hold.
+
+## The tools
+
+The agent runs a ReAct loop: observe, think with tools, decide by rule, act, reflect. The rule decides every trade. The language model is advisory only.
+
+| Tool | What it does | Source |
+| --- | --- | --- |
+| `market_trend` | Trend from MA10/MA20 plus higher highs and lows, score -100 to +100 | Yahoo candles |
+| `news_catalysts` | Sorts headlines into earnings, product, analyst, macro, leadership | Firecrawl news |
+| `volume` | Last volume vs the 20 period average, spike flag | Yahoo volume |
+| `liquidity` | Average daily value traded, days to exit a position | Yahoo volume |
+| `volatility` | ATR in dollars and percent, band width | Yahoo candles |
+| `institutional_activity` | Proxy score from volume spike, wide range and news confluence | Labelled proxy, real block and dark pool data is not available free |
+| `support_resistance` | Support and resistance from recent swing highs and lows | Yahoo candles |
+| `risk_reward` | Risk to reward for entry, stop and target, minimum 1.5 filter | Computed |
+| `stop_loss` | Pre-trade stop plus dollar risk and percent of wallet, blocks the buy if risk is over 20% of the wallet | Computed |
+| `chart_signals` | Multi-timeframe combo (1m, 5m, 10m, 1h, 1y) with a conflict flag when short and long term trends disagree | Dashboard chart API |
+
+Before a buy fires, the pre-trade gate runs the stop-loss and risk-reward checks. A buy is blocked only when the stop-loss risk is over 20% of the wallet. A weak risk-reward is logged in the trade reason.
+
+## The agent's memory
+
+- **Wakeup and sleep.** After a trade the agent sleeps 5 minutes. The next cycle logs a wake event, "5 min completed", and resumes. No outside keep-alive, its own loop wakes it.
+- **Context reduction.** After any trade the agent compacts its working context to a one page summary. The full history stays in the journal files.
+- **Trade directory.** Every trade gets its own folder, `agent/work/trades/<id>/`, with the reason it bought or sold, the news it cited, the tool readings, the stop and target, and the realised profit or loss on exit. The agent never forgets why it traded.
+- **News.** Firecrawl web search, top 3 headlines per symbol, cached 30 minutes. Advisory only, the rule still decides.
+
+## The dashboard
+
+A live view of everything the agent does: portfolio and wallet, the chart with buy and sell markers plus entry, take-profit (+3%) and stop-loss (-2%) lines, the Agent chat showing each cycle and tool call, and Stats with every number.
+
+- **Chart timeframes:** 1m, 5m, 10m, 1h, 1y, real Yahoo candles.
+- **Prices:** real Yahoo Finance data. BTC trades 24/7 so it is live intraday. US stocks show the Friday close as a replay while the market is closed, labelled as such, never presented as live.
+- **Wallet:** a $1,000 hash-chained ledger. The server enforces it: a buy over the balance is rejected with HTTP 402, a sell over the holding with HTTP 400. Trades and wallet entries are written atomically, so money can never be invented.
+- **Full Data API:** `GET /api/agent/state` gives the agent its whole book and the whole market picture in one call: portfolio, wallet, holdings with profit and loss, recent trades, prices, and a chart block with trend, ATR, support, resistance and volume per symbol.
+
+## Run it
 
 ```bash
 npm install
-npm run dev        # http://localhost:3000
-# production check:
-npm run build
-npm start          # http://localhost:3000
+npm run dev        # dashboard at http://localhost:3000
 ```
 
-Node 24 / npm 10.9.4 on this VM. No auth, no API keys, no external services.
+Run the agent (from the repo root, needs the dashboard URL):
 
-## What you see
-
-- **Header** — Trade Sprite, `PAPER TRADING • DEMO • SIMULATED PRICES` badge,
-  LIVE pulsing dot, IST clock, virtual starting cash **$100,000**.
-- **Portfolio cards** — Cash, Invested, Total Value, Total P&L ($ and %),
-  Day P&L. Computed from trades + current prices, so cash + holdings always
-  equals total value.
-- **Watchlist** — BTC-USD, AAPL, NVDA, TSLA, ANT, GLD, MSFT (USD).
-  Simulated price ticks every few
-  seconds, with change % and a sparkline.
-- **Price chart** — pick a symbol (BTC-USD, AAPL, NVDA, TSLA, ANT, GLD, MSFT, …)
-  for an SVG line/area chart of its real `history` from `/api/prices`, with a
-  hover crosshair. BTC is labelled LIVE, US stocks Friday-close replay.
-- **Agent universe (pick-one)** — the agent scores exactly 5 symbols each cycle
-  (TSLA, NVDA, ANT, GLD, AAPL) and trades at most one — the best opportunity.
-  SELL (≥3% gain) beats BUY (≥2% dip); the full ranking is logged in the
-  activity log. ANT is Anthropic (Claude), public since 19 Nov 2026 (IPO $83,
-  Nasdaq: ANT); GLD is SPDR Gold Shares. BTC-USD and MSFT are chart-only, not
-  traded by the agent.
-- **Trades table** — Time, Symbol, Side (BUY/SELL), Qty, Price, Total, Reason /
-  strategy, Status (FILLED), Tool used.
-- **Holdings** — Qty, Avg Price, Current Price, Market Value, Unrealised P&L.
-- **Agent Activity log** — every tool call: tool name, model, prompt /
-  completion / total tokens, latency ms, status, summary.
-- **Token Usage panel** — total tokens, prompt vs completion split, breakdown
-  by tool and by model, estimated cost (at $3 / $15 per 1M prompt / completion
-  tokens), tokens per trade.
-
-The page polls the API every **3 seconds**. Prices tick, and a simulated
-paper trade + tool calls appear every **~60–90s**, so the page feels live
-even before the real agent is connected.
-
-## API routes
-
-All under `app/api/*/route.ts`, backed by a file store at `data/db.json`
-(seeded on first load, persists across restarts).
-
-| Route | Method | What it does |
-|---|---|---|
-| `/api/portfolio` | GET | Cash, invested, total value, P&L, holdings (computed from trades + prices) |
-| `/api/trades` | GET | All trades, newest first |
-| `/api/trades` | POST | Log a trade (see shape below) |
-| `/api/activity` | GET | All tool-call log entries, newest first |
-| `/api/activity` | POST | Log a tool call (see shape below) |
-| `/api/prices` | GET | Watchlist with simulated prices, change %, sparkline history |
-| `/api/tokens` | GET | Token totals, by-tool / by-model breakdown, est. cost, tokens/trade |
-| `/api/wallet` | GET | Virtual wallet book: $1,000 start, balance, full hash-chained ledger, verification + in/out totals |
-| `/api/wallet/verify` | GET | Recompute the wallet hash chain + balances: `{ ok, brokenAtSeq, reason }` |
-| `/api/wallet/entry` | POST | Append one ledger entry for a trade (server computes balanceAfter + hash) |
-
-## JSON the agent must POST
-
-### Log a trade — `POST /api/trades`
-
-```json
-{
-  "symbol": "NVDA",
-  "side": "BUY",
-  "qty": 5,
-  "price": 189.75,
-  "reason": "RSI 41 — oversold bounce",
-  "tool": "execute_paper_trade"
-}
+```bash
+DASHBOARD_URL=http://localhost:3000 \
+FIRECRAWL_API_KEY=<your key> \
+node agent/index.js
 ```
 
-- `symbol` (string, required), `side` `"BUY" | "SELL"` (required),
-  `qty` (number > 0, required), `price` (number > 0, required, in the
-  symbol's native currency).
-- `reason` / `tool` optional (defaults: `"Agent decision"` /
-  `"execute_paper_trade"`).
-- Currency is looked up from the watchlist (`.NS` symbols are INR at
-  ₹88.5/$); `totalUsd` and `status: "FILLED"` are set by the server.
-- Returns `201 { "trade": { … }, "walletEntry": { … } }`. The trade is appended to `data/db.json`
-  and also adds an `execute_paper_trade` activity entry. **Enforced:** the wallet is checked
-  server-side first — a BUY over the wallet balance is rejected with HTTP 402
-  `insufficient wallet balance`, a SELL over the holding with HTTP 400 `insufficient holdings`
-  — and the wallet DEBIT/CREDIT is written atomically with the trade (see "Virtual wallet
-  book" above).
+Useful flags: `--once` for a single cycle, `--dry-run` to log without posting. No key means no news and no language model, the rule still runs with 0 tokens. Token counts are only ever the real usage from an actual run, never made up.
 
-### Log a tool call — `POST /api/activity`
+## Layout
 
-```json
-{
-  "tool": "analyze_stock",
-  "summary": "Analysed NVDA: RSI 41 — oversold bounce",
-  "model": "claude-sonnet-4.5 (via OpenRouter)",
-  "promptTokens": 1240,
-  "completionTokens": 380,
-  "latencyMs": 1520,
-  "status": "ok"
-}
+```
+app/                  Next.js dashboard (pages, API routes, chart)
+agent/                the agent: index.js (ReAct loop), tools.js (toolset)
+agent/ARCHITECTURE.md how the agent is built, from the research
+agent/WORKDIR.md      the work directory and the Full Data API
+lib/yahoo.ts          real Yahoo Finance prices, 60s server cache
+lib/store.ts          file store, portfolio maths
+lib/wallet.ts         hash-chained wallet ledger and enforcement
+data/                 db.json + wallet.json (reseed on deploy)
 ```
 
-- `tool` (string, required), `summary` (string, required).
-- `model`, `promptTokens`, `completionTokens`, `latencyMs`, `status`
-  (`"ok" | "error"`) optional. `totalTokens` is computed server-side.
-- Returns `201 { "activity": { … } }`.
+## Built for Fly.io Hacksgiving 2026
 
-Tool names the dashboard already understands (any string works, these are
-the convention): `get_quote`, `analyze_stock`, `execute_paper_trade`,
-`post_to_slack`, `log_to_github`.
+The agent lives on a Fly Sprite (`trade-sprite-agent`) and the dashboard runs as a Fly Machines app (`trade-sprite`). It uses the Firecrawl API for news and the dashboard's own API as its data source.
 
-## Virtual wallet book — $1,000 (hash-chained ledger, no cheating)
-
-The agent trades from a **virtual wallet** in `data/wallet.json`, starting at **$1,000 USD**
-— not from the old $100,000 seed portfolio. Every money movement is one append-only ledger
-entry (`lib/wallet.ts`): `seq`, `time`, `type` (CREDIT = money in, DEBIT = money out), `amount`,
-`balanceAfter`, `symbol`, `side`, `qty`, `price`, `tradeId`, `reason`, `source`, plus a **SHA-256
-hash chained to the previous entry** (`prevHash`, genesis = `"GENESIS"`).
-
-- **No cheating:** no entry can be edited or deleted — only appended. `GET /api/wallet/verify`
-  recomputes the whole chain and every `balanceAfter` from scratch; changing any amount, balance,
-  time or trade link anywhere makes it report `ok: false` with the `brokenAtSeq` where the chain
-  first breaks. The dashboard shows a ✓ VERIFIED / ✗ BROKEN badge and the full ledger table.
-- **Server-side only:** `POST /api/wallet/entry` validates the trade facts (amount > 0,
-  total = amount, tradeId required, DEBIT = BUY / CREDIT = SELL, never negative) and computes
-  `balanceAfter` + `hash` itself — a client-supplied hash or balance is never trusted. It is
-  for manual/system adjustments only: it rejects `source: "agent"`, because agent trades are
-  booked by `POST /api/trades` (below) and a second entry would double-book the money.
-- **ENFORCEMENT — the wallet stops invented money.** `POST /api/trades` re-checks the wallet
-  server-side before recording anything: a BUY whose total exceeds `wallet.balance` is
-  rejected with **HTTP 402** `{ error: "insufficient wallet balance", walletBalance,
-  attemptedTotal }` (wallet $300, agent tries $3,000 → blocked, no trade, no ledger entry,
-  no holdings change); a SELL larger than the holding is rejected with **HTTP 400**
-  `{ error: "insufficient holdings", heldQty, attemptedQty }`. The wallet DEBIT/CREDIT and
-  the trade record are written in one serialised server step (in-process mutex, rollback of
-  the wallet entry if the trade write fails), so two concurrent calls can't double-spend the
-  same balance. A rejection is a hard stop for the agent: it logs it, posts an error activity
-  entry, and does not retry with a smaller amount or claim success.
-- **Seed honesty:** the 8 seed trades predate the wallet (they were made against the old $100k
-  book) and are **not** in the ledger and are **not** rewritten as $1,000 trades. The ledger starts
-  with one opening entry: seq 1, CREDIT $1,000, "Opening balance — virtual wallet". Every
-  agent trade from the wallet's creation onward IS recorded. The portfolio cards and the wallet
-  card are two separate books — shown side by side, never merged into one number.
-  (The old $50M wallet could drive the $100k seed portfolio's cash to about −$49.9M on a
-  single all-in buy — that artifact is gone now: the wallet's biggest possible trade is
-  $1,000 all-in, far below the seed book's ~$87k cash, so the seed portfolio cash stays
-  positive.)
-
-## Seed data (29 Nov 2026)
-
-8 demo trades, mixed BUY/SELL across the watchlist, with matching tool-call
-entries (~1,400–2,400 tokens per decision). Maths reconciles:
-
-- Buys $16,629.12, sells $3,557.50 → cash **$86,928.38**
-- Holdings cost $13,149.12, market $13,426.62 → unrealised **+$277.50**
-- Realised **+$77.50** → total P&L **+$355.00** (+0.36%), total value **$100,355.00**
-
-## Files
-
-- `app/page.tsx` — the dashboard (client component, 3s polling)
-- `app/layout.tsx`, `app/globals.css` — shell + dark terminal styling
-- `app/api/*/` — the API routes above (incl. `/api/wallet`, `/api/wallet/verify`, `/api/wallet/entry`)
-- `lib/store.ts` — file store, seed data, portfolio maths, price ticking,
-  simulated-trade generator, token summary
-- `lib/wallet.ts` — virtual wallet book: hash-chained ledger, append + verify
-- `data/wallet.json` — created on first load: opening CREDIT $1,000, then one entry per agent trade
-- `data/db.json` — created on first load from the seed in `lib/store.ts`
+Paper trading only. No real money, no brokerage, no real trades. Nothing here is investment advice.
