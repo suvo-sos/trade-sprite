@@ -106,10 +106,14 @@
  *   - If even that fails, the agent makes NO trade that cycle.
  *
  * Token honesty:
- *   This agent is RULE-BASED. No LLM is called unless OPENROUTER_API_KEY is
- *   set. Without a key, every activity entry is logged with 0 tokens and
- *   model "rule-based (no LLM)" — token counts are never fabricated. With a
- *   key, the analysis step calls OpenRouter on the FREE router
+ *   This agent is RULE-BASED. No LLM is called unless OPENROUTER_API_KEY
+ *   or OPENROUTER_GATEWAY_URL (or OPENROUTER_CONNECTION_ID) is set. The
+ *   gateway route is preferred: the call goes to the Sprites gateway
+ *   (no key in the Sprite, no Authorization header) and the gateway
+ *   attaches the stored credential. Without either, every activity entry
+ *   is logged with 0 tokens and model "rule-based (no LLM)" — token
+ *   counts are never fabricated. With a key or gateway, the analysis step
+ *   calls OpenRouter on the FREE router
  *   (openrouter/free — auto-picks a free model, $0) and logs the REAL usage
  *   returned by the API, including the model that actually served the call;
  *   the trade decision itself is still the rule above. The LLM only runs
@@ -124,10 +128,23 @@
  *      AGENT_INTERVAL_MS (default 60000)
  *      DRY_RUN=1
  *      FINNHUB_API_KEY (optional — use Finnhub instead of Yahoo)
- *      OPENROUTER_API_KEY (optional — LLM analysis; off by default)
+ *      OPENROUTER_API_KEY (optional — LLM analysis direct, off by default)
+ *      OPENROUTER_GATEWAY_URL or OPENROUTER_CONNECTION_ID (optional —
+ *        LLM analysis via the Sprites OpenRouter connector; wins over the
+ *        direct key when set, no key in the Sprite. Managed connector
+ *        needs no key at all. Gateway base:
+ *        https://api.sprites.dev/v1/gateway/openrouter/<connection_id>)
  *      OPENROUTER_MODEL (default openrouter/free — the Free Models Router,
  *        auto-picks a free model, $0; note openrouter/auto is NOT free, it
  *        routes to paid models and bills at their rate)
+ *      FIRECRAWL_GATEWAY_URL or FIRECRAWL_CONNECTION_ID (optional —
+ *        news via the Sprites Firecrawl connector; wins over the direct
+ *        key when set, no key in the Sprite. Gateway base:
+ *        https://api.sprites.dev/v1/gateway/firecrawl/<connection_id>,
+ *        search path /v2/search)
+ *      PINECONE_GATEWAY_URL or PINECONE_CONNECTION_ID (optional — agent
+ *        memory via the Sprites Pinecone connector; off by default, the
+ *        agent runs rule-only when it is absent, see agent/pinecone.js)
  *      BUY_DIP_PCT (default 2) / SELL_GAIN_PCT (default 3)
  *      SLEEP_AFTER_TRADE_MS (default 300000 = 5 min)
  *   No per-trade cap: a BUY uses ALL available cash (see decide()).
@@ -159,6 +176,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import * as Tools from "./tools.js";
+import * as Pinecone from "./pinecone.js";
 
 // PICK-ONE universe — exactly these 5, in the user's listed order.
 // All are whole-share equities/ETF; `crypto` is false for all of them.
@@ -406,18 +424,67 @@ function closeTradeDir(openTrade, sellTrade, realisedUsd) {
 // trade decision. No key = no news, rule-only, no crash.
 // ---------------------------------------------------------------------------
 const FIRECRAWL_API_KEY = process.env.FIRECRAWL_API_KEY || "";
+
+// ---------------------------------------------------------------------------
+// Sprites gateway routes — OpenRouter + Firecrawl via the Fly Sprites
+// connector gateway (no keys in the Sprite), same pattern as
+// agent/pinecone.js:
+//   OPENROUTER_GATEWAY_URL = https://api.sprites.dev/v1/gateway/openrouter/<connection_id>
+//   FIRECRAWL_GATEWAY_URL  = https://api.sprites.dev/v1/gateway/firecrawl/<connection_id>
+// Or set just the connection id (OPENROUTER_CONNECTION_ID /
+// FIRECRAWL_CONNECTION_ID) and the base URL is built from it. The gateway
+// wins over a direct key when both are set; with neither set the feature
+// is off (rule-only / no news). No Authorization header is ever sent to
+// the gateway — it identifies the Sprite from Fly.io's request signature
+// and attaches the stored credential. Docs: docs.fly.io/sprites/concepts/
+// connectors (gateway shape) and the Fly ecosystem page "Use Sprites with
+// Firecrawl" (only POST /v2/scrape, /v2/search, /v2/map and GET
+// /v2/team/credit-usage are forwarded — the agent uses /v2/search, the
+// same path as its direct call).
+// ---------------------------------------------------------------------------
+const OPENROUTER_GATEWAY_BASE = (process.env.OPENROUTER_GATEWAY_URL || "").replace(/\/$/, "") ||
+  (process.env.OPENROUTER_CONNECTION_ID
+    ? `https://api.sprites.dev/v1/gateway/openrouter/${process.env.OPENROUTER_CONNECTION_ID}`
+    : "");
+const FIRECRAWL_GATEWAY_BASE = (process.env.FIRECRAWL_GATEWAY_URL || "").replace(/\/$/, "") ||
+  (process.env.FIRECRAWL_CONNECTION_ID
+    ? `https://api.sprites.dev/v1/gateway/firecrawl/${process.env.FIRECRAWL_CONNECTION_ID}`
+    : "");
+
+// Short, safe identifier for logs (connection id prefix only — never the
+// full gateway URL, which is not a secret by itself but stays out of logs).
+function gatewayLabel(base) {
+  if (!base) return "none";
+  const tail = base.split("/").pop() || "";
+  return tail.length > 8 ? `${tail.slice(0, 4)}…${tail.slice(-4)}` : tail || "set";
+}
+
+// OpenRouter route: "gateway" | "direct" | "off".
+function openRouterRoute() {
+  if (OPENROUTER_GATEWAY_BASE) return "gateway";
+  if (process.env.OPENROUTER_API_KEY) return "direct";
+  return "off";
+}
+
 const NEWS_CACHE_TTL_MS = 30 * 60 * 1000;
 const newsCache = new Map();
+// A gateway failure is logged once, then news is skipped quietly for the
+// rest of the run (the cycle never blocks on news).
+let firecrawlGatewayWarned = false;
 async function getNews(def) {
-  if (!FIRECRAWL_API_KEY) return { items: [], fresh: false, disabled: true };
+  const viaGateway = Boolean(FIRECRAWL_GATEWAY_BASE);
+  if (!FIRECRAWL_API_KEY && !viaGateway) return { items: [], fresh: false, disabled: true };
   const cached = newsCache.get(def.symbol);
   if (cached && Date.now() - cached.at < NEWS_CACHE_TTL_MS) {
     return { items: cached.items, fresh: false };
   }
   try {
-    const { data } = await fetchJson("https://api.firecrawl.dev/v2/search", {
+    const url = viaGateway ? `${FIRECRAWL_GATEWAY_BASE}/v2/search` : "https://api.firecrawl.dev/v2/search";
+    const headers = { "Content-Type": "application/json" };
+    if (!viaGateway) headers.Authorization = `Bearer ${FIRECRAWL_API_KEY}`;
+    const { data } = await fetchJson(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${FIRECRAWL_API_KEY}` },
+      headers,
       body: JSON.stringify({ query: `${def.name} ${def.symbol} stock news`, limit: 3, sources: [{ type: "news" }] }),
     });
     const items = (data?.data?.news || data?.news || []).slice(0, 3).map((n) => ({
@@ -435,7 +502,14 @@ async function getNews(def) {
     } catch { /* cache file is best-effort */ }
     return { items, fresh: true };
   } catch (err) {
-    log(`  news ${def.symbol}: Firecrawl failed (${err.message}) — continuing without fresh news`);
+    if (viaGateway) {
+      if (!firecrawlGatewayWarned) {
+        firecrawlGatewayWarned = true;
+        log(`  news ${def.symbol}: Firecrawl gateway failed (${err.message}) — news skipped, will not log again`);
+      }
+    } else {
+      log(`  news ${def.symbol}: Firecrawl failed (${err.message}) — continuing without fresh news`);
+    }
     return { items: cached?.items || [], fresh: false };
   }
 }
@@ -444,8 +518,12 @@ if (args.includes("--help") || args.includes("-h")) {
   console.log("Usage: node agent/index.js [--once] [--dry-run] [--interval-ms N] [--dashboard URL]");
   console.log("Env: DASHBOARD_URL, AGENT_INTERVAL_MS, DRY_RUN, FINNHUB_API_KEY,");
   console.log("     BUY_DIP_PCT, SELL_GAIN_PCT, SLEEP_AFTER_TRADE_MS (default 300000)");
-  console.log("     OPENROUTER_API_KEY, OPENROUTER_MODEL");
-  console.log("     FIRECRAWL_API_KEY (news; off when unset), AGENT_WORK_DIR (default agent/work/)");
+  console.log("     OPENROUTER_API_KEY (direct) or OPENROUTER_GATEWAY_URL /");
+  console.log("     OPENROUTER_CONNECTION_ID (Sprites gateway, preferred), OPENROUTER_MODEL");
+  console.log("     FIRECRAWL_API_KEY (direct) or FIRECRAWL_GATEWAY_URL /");
+  console.log("     FIRECRAWL_CONNECTION_ID (Sprites gateway, preferred; news off when unset)");
+  console.log("     PINECONE_GATEWAY_URL / PINECONE_CONNECTION_ID (memory; off when unset)");
+  console.log("     AGENT_WORK_DIR (default agent/work/)");
   console.log("     No per-trade cap: BUY uses ALL available cash; SELL sells the whole holding.");
   process.exit(0);
 }
@@ -708,15 +786,16 @@ async function postActivity({ tool, model, promptTokens, completionTokens, laten
 }
 
 // ---------------------------------------------------------------------------
-// Optional LLM analysis (only when OPENROUTER_API_KEY is set).
+// Optional LLM analysis (only when OPENROUTER_API_KEY or the Sprites
+// OpenRouter gateway is set — gateway wins when both are set).
 // Advisory only — the rule below still makes the trade decision.
 // Returns real usage or null. The prompt is built from the REDUCED
 // working context (last few cycle one-liners) + the tool observations,
 // never the full journal.
 // ---------------------------------------------------------------------------
-async function llmAnalysis(quotes, holdings, newsDigest = "", toolDigest = "", missionLine = "") {
-  const key = process.env.OPENROUTER_API_KEY;
-  if (!key) return null;
+async function llmAnalysis(quotes, holdings, newsDigest = "", toolDigest = "", missionLine = "", memoryDigest = "") {
+  const route = openRouterRoute();
+  if (route === "off") return null;
   const model = process.env.OPENROUTER_MODEL || "openrouter/free";
   try {
     const lines = quotes.map((q) => {
@@ -725,16 +804,21 @@ async function llmAnalysis(quotes, holdings, newsDigest = "", toolDigest = "", m
     });
     const newsBlock = newsDigest ? `\nLatest headlines (Firecrawl news):\n${newsDigest}` : "";
     const toolBlock = toolDigest ? `\nTool readings:\n${toolDigest}` : "";
+    const memoryBlock = memoryDigest ? `\nMemory (Pinecone — similar past trades, advisory only):\n${memoryDigest}` : "";
     const contextBlock = contextLog.length ? `\nRecent context:\n${contextLog.slice(-5).join("\n")}` : "";
     const missionBlock = missionLine ? `\nMission: ${missionLine}` : "";
-    const { data } = await fetchJson("https://openrouter.ai/api/v1/chat/completions", {
+    // Gateway route: no Authorization header — the gateway attaches the
+    // stored credential. Direct route: Bearer key as before.
+    const url = route === "gateway" ? `${OPENROUTER_GATEWAY_BASE}/v1/chat/completions` : "https://openrouter.ai/api/v1/chat/completions";
+    const headers = {
+      "Content-Type": "application/json",
+      "HTTP-Referer": DASHBOARD_URL,
+      "X-Title": "Trade Sprite (paper trading demo)",
+    };
+    if (route === "direct") headers.Authorization = `Bearer ${process.env.OPENROUTER_API_KEY}`;
+    const { data } = await fetchJson(url, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${key}`,
-        "HTTP-Referer": DASHBOARD_URL,
-        "X-Title": "Trade Sprite (paper trading demo)",
-      },
+      headers,
       body: JSON.stringify({
         model,
         // Fallbacks, tried in order if the router's pick is down or
@@ -750,7 +834,7 @@ async function llmAnalysis(quotes, holdings, newsDigest = "", toolDigest = "", m
         ],
         messages: [
           { role: "system", content: `You are a paper-trading assistant. ${MISSION} Reply in one short sentence per stock: BUY, SELL or HOLD and why. No real money is involved.` },
-          { role: "user", content: `Quotes (TSLA, NVDA, ANT, GLD, AAPL — paper trading, Friday-close replay, US market closed):\n${lines.join("\n")}${newsBlock}${toolBlock}${contextBlock}${missionBlock}\nRule: score all 5, SELL first if a holding is up >=3% vs avg cost or at its stop-loss, else BUY the biggest dip >=2% vs prev close. At most 1 trade.` },
+          { role: "user", content: `Quotes (TSLA, NVDA, ANT, GLD, AAPL — paper trading, Friday-close replay, US market closed):\n${lines.join("\n")}${newsBlock}${toolBlock}${memoryBlock}${contextBlock}${missionBlock}\nRule: score all 5, SELL first if a holding is up >=3% vs avg cost or at its stop-loss, else BUY the biggest dip >=2% vs prev close. At most 1 trade.` },
         ],
         max_tokens: 300,
       }),
@@ -766,7 +850,7 @@ async function llmAnalysis(quotes, holdings, newsDigest = "", toolDigest = "", m
       text: data?.choices?.[0]?.message?.content?.trim().slice(0, 300) || "",
     };
   } catch (err) {
-    log(`  OpenRouter analysis failed (${err.message}) — falling back to rule-only, 0 tokens`);
+    log(`  OpenRouter analysis failed via ${route} (${err.message}) — falling back to rule-only, 0 tokens`);
     return null;
   }
 }
@@ -1205,7 +1289,7 @@ async function runCycle(n) {
       log(`  news ${s.symbol}: ${top.title}${top.date ? ` (${top.date})` : ""}`);
       newsDigestLines.push(`${s.symbol}: ${top.title}`);
     } else if (r.disabled) {
-      log(`  news ${s.symbol}: Firecrawl key not set — no news this cycle`);
+      log(`  news ${s.symbol}: Firecrawl not configured (no key, no gateway) — no news this cycle`);
     } else {
       log(`  news ${s.symbol}: no fresh headlines`);
     }
@@ -1221,6 +1305,16 @@ async function runCycle(n) {
       status: "ok",
       summary: `News refresh (Firecrawl): ${newsDigestLines.join(" | ") || "no headlines"}`,
     });
+    // PINECONE memory: remember the fresh top headline per symbol
+    // (batched: one embed + one upsert). Best-effort — a failure here
+    // never affects the cycle.
+    const freshHeadlines = [];
+    for (let i = 0; i < SYMBOLS.length; i++) {
+      if (newsResults[i]?.fresh && newsResults[i].items?.[0]) {
+        freshHeadlines.push({ symbol: SYMBOLS[i].symbol, ...newsResults[i].items[0] });
+      }
+    }
+    if (freshHeadlines.length) await Pinecone.rememberNews(freshHeadlines);
   }
 
   // THINK — run the trader tool suite over every candidate.
@@ -1269,10 +1363,30 @@ async function runCycle(n) {
     : decision.symbol;
   if (lookSymbol) chartSig = await deepChartLook(lookSymbol);
 
+  // PINECONE memory — recall similar past trades for the symbol the
+  // agent is looking at (advisory only, like the LLM and the news: the
+  // rule still decides). One embed + one query per cycle, only when the
+  // connector is on. Off = empty digest, no log spam.
+  let memoryDigest = "";
+  let memorySummary = "";
+  if (lookSymbol) {
+    const q = quotes.find((x) => x.symbol === lookSymbol);
+    const dipTxt = q ? `${((q.price - q.prevClose) / q.prevClose * 100).toFixed(1)}% vs prev close` : "";
+    const hits = await Pinecone.recall(
+      `${lookSymbol} ${decision.noTrade ? "no-trade candidate" : `${decision.side} candidate`} ${dipTxt} ${newsBySymbol[lookSymbol]?.[0]?.title || ""}`.trim(),
+      { topK: 3, filter: { symbol: { $eq: lookSymbol } } },
+    );
+    if (hits.length) {
+      memorySummary = Pinecone.recallSummary(hits);
+      memoryDigest = hits.map((h) => `- ${h.metadata?.symbol || lookSymbol} ${h.metadata?.side || ""} @ $${h.metadata?.price ?? "?"} (${h.metadata?.book || ""} book${typeof h.metadata?.realisedPct === "number" ? `, realised ${h.metadata.realisedPct >= 0 ? "+" : ""}${h.metadata.realisedPct.toFixed(1)}%` : ", still open"}; score ${h.score.toFixed(2)}): ${h.text.slice(0, 140)}`).join("\n");
+      log(`  memory ${lookSymbol}: ${memorySummary}`);
+    }
+  }
+
   // Optional LLM analysis (advisory; decision stays with the rule).
   // Only runs when the rule has a real trade candidate — the free router
   // is rate-limited, so empty no-trade cycles stay rule-only at 0 tokens.
-  const llm = decision.noTrade ? null : await llmAnalysis(quotes, holdings, newsDigest, toolDigest, missionLine);
+  const llm = decision.noTrade ? null : await llmAnalysis(quotes, holdings, newsDigest, toolDigest, missionLine, memoryDigest);
   await postActivity({
     tool: "analyze_stock",
     model: llm ? llm.model : RULE_MODEL,
@@ -1281,8 +1395,8 @@ async function runCycle(n) {
     latencyMs: 0,
     status: "ok",
     summary: llm
-      ? `Analysed ${quotes.map((q) => q.symbol).join(", ")}: ${decision.detail}. LLM: ${llm.text}${newsDigest ? ` News: ${newsDigestLines.join(" | ")}` : ""}${chartSig?.ok ? ` Chart: ${chartSig.summary}` : ""}`
-      : `Analysed ${quotes.map((q) => q.symbol).join(", ")} (rule-based, no LLM): ${decision.detail}${newsDigest ? ` News: ${newsDigestLines.join(" | ")}` : ""}${chartSig?.ok ? ` Chart: ${chartSig.summary}` : ""}`,
+      ? `Analysed ${quotes.map((q) => q.symbol).join(", ")}: ${decision.detail}. LLM: ${llm.text}${memorySummary ? ` ${memorySummary}` : ""}${newsDigest ? ` News: ${newsDigestLines.join(" | ")}` : ""}${chartSig?.ok ? ` Chart: ${chartSig.summary}` : ""}`
+      : `Analysed ${quotes.map((q) => q.symbol).join(", ")} (rule-based, no LLM): ${decision.detail}${memorySummary ? ` ${memorySummary}` : ""}${newsDigest ? ` News: ${newsDigestLines.join(" | ")}` : ""}${chartSig?.ok ? ` Chart: ${chartSig.summary}` : ""}`,
   });
 
   // REFLECT (journal) — the cycle goes to the work directory with the
@@ -1305,6 +1419,7 @@ async function runCycle(n) {
       catalysts: o.catalysts.kinds,
     }])),
     chartSignals: chartSig?.ok ? chartSig.summary : null,
+    memory: memorySummary || null,
     news: newsBySymbol,
   };
   journal("cycles.jsonl", cycleRecord);
@@ -1405,11 +1520,18 @@ async function runCycle(n) {
     target: gate?.target ?? (decision.side === "BUY" ? +(decision.price * (1 + SELL_GAIN_PCT / 100)).toFixed(2) : null),
     exitKind: decision.exitKind ?? null,
   };
+  // Which book this trade belongs to: a BUY uses its own decision book,
+  // a SELL returns to the book the position belonged to. (Declared here,
+  // before the Pinecone remember call below — it used to sit after it,
+  // which threw a ReferenceError and aborted the post-trade bookkeeping.)
+  const tradeBook = decision.side === "BUY" ? (decision.book ?? "short") : (agentState.openTrades[trade.symbol]?.book ?? decision.book ?? "short");
   writeTradeDir(trade, tradeInfo);
+  // PINECONE memory: remember the trade (advisory memory only — the
+  // trade is already posted and booked; a memory failure changes nothing).
+  await Pinecone.rememberTrade({ ...trade, book: tradeBook }, { reason: decision.reason, stop: tradeInfo.stop, target: tradeInfo.target });
   // Book cash: a BUY spends its own book's cash, a SELL returns the
   // proceeds to the book the position belonged to. The two books always
   // add up to the wallet balance.
-  const tradeBook = decision.side === "BUY" ? (decision.book ?? "short") : (agentState.openTrades[trade.symbol]?.book ?? decision.book ?? "short");
   if (decision.side === "BUY") {
     agentState.books[tradeBook].cash = Math.max(0, +(agentState.books[tradeBook].cash - trade.totalUsd).toFixed(2));
   } else {
@@ -1434,6 +1556,9 @@ async function runCycle(n) {
       const realisedUsd = trade.totalUsd - open.qty * open.entry;
       closeTradeDir(open, { ...trade, exitKind: decision.exitKind, reason: decision.reason }, realisedUsd);
       log(`  trade ${open.tradeId} closed (${decision.exitKind || "sell"}, ${(open.book ?? tradeBook).toUpperCase()} book): realised P&L $${realisedUsd.toFixed(2)} — ${tradeBook} cash now $${agentState.books[tradeBook].cash}`);
+      // PINECONE memory: the position closed — update its vector with the
+      // realised P&L so the memory learns what worked.
+      await Pinecone.updateTradeOutcome(open.tradeId, realisedUsd, decision.exitKind);
       delete agentState.openTrades[trade.symbol];
     }
   }
@@ -1468,8 +1593,9 @@ async function main() {
   log(`Trade Sprite agent v2 starting — dashboard ${DASHBOARD_URL}, interval ${INTERVAL_MS}ms, dry-run=${DRY_RUN}, once=${ONCE}`);
   log(`MISSION: ${MISSION} Targets: ${MISSION_TARGETS.map((t) => "$" + t.toLocaleString()).join(" → ")} | Next: ${nextMilestone() ? "$" + nextMilestone().toLocaleString() : "all reached"} | Hit so far: ${agentState.milestonesHit.map((t) => "$" + t.toLocaleString()).join(", ") || "none"}`);
   log(`Symbols (PICK-ONE): ${SYMBOLS.map((s) => s.symbol).join(", ")} — score all 5 each cycle, trade at most 1 | Books: SHORT 70% ($700) dip >= ${BUY_DIP_PCT}% buy, sell +${SELL_GAIN_PCT}% / stop | LONG 30% ($300) strongest 1y trend >= ${LONG_TREND_MIN}, sell +${LONG_TAKE_PROFIT_PCT}% / stop -${LONG_STOP_PCT}% / trend break | cash = wallet balance ($1,000 start)`);
-  log(`Price source: ${process.env.FINNHUB_API_KEY ? "Finnhub (key set)" : "Yahoo Finance (no key)"} | LLM analysis: ${process.env.OPENROUTER_API_KEY ? "OpenRouter (key set)" : "OFF — rule-based, 0 tokens"}`);
-  log(`News: ${FIRECRAWL_API_KEY ? "Firecrawl (key set, 30-min cache per symbol)" : "OFF — no FIRECRAWL_API_KEY"} | Work dir: ${WORK_DIR} (cycles.jsonl, decisions.jsonl, state.json, news/, trades/, context.md) | Full Data API: GET /api/agent/state | Tools: ${Tools.TOOLS.map((t) => t.name).join(", ")}`);
+  const llmRoute = openRouterRoute();
+  log(`Price source: ${process.env.FINNHUB_API_KEY ? "Finnhub (key set)" : "Yahoo Finance (no key)"} | LLM analysis: ${llmRoute === "gateway" ? `OpenRouter via Sprites gateway (${gatewayLabel(OPENROUTER_GATEWAY_BASE)})` : llmRoute === "direct" ? "OpenRouter direct (key set)" : "OFF — rule-based, 0 tokens"}`);
+  log(`News: ${FIRECRAWL_GATEWAY_BASE ? `Firecrawl via Sprites gateway (${gatewayLabel(FIRECRAWL_GATEWAY_BASE)}, 30-min cache per symbol)` : FIRECRAWL_API_KEY ? "Firecrawl direct (key set, 30-min cache per symbol)" : "OFF — no FIRECRAWL_API_KEY or FIRECRAWL_GATEWAY_URL"} | Pinecone memory: ${Pinecone.statusLine()} | Work dir: ${WORK_DIR} (cycles.jsonl, decisions.jsonl, state.json, news/, trades/, context.md) | Full Data API: GET /api/agent/state | Tools: ${Tools.TOOLS.map((t) => t.name).join(", ")}`);
   log(`Wakeup: sleep ${SLEEP_AFTER_TRADE_MS / 1000}s after each trade, wake with "5 min completed" | Open trades on disk: ${Object.keys(agentState.openTrades).join(", ") || "none"}${agentState.cooldownUntil ? ` | sleeping until ${new Date(agentState.cooldownUntil).toISOString()}` : ""}`);
   let n = 0;
   for (;;) {
