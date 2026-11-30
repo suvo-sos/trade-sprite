@@ -86,6 +86,20 @@ A live view of everything the agent does: portfolio and wallet, the chart with b
 - **Wallet:** a $1,000 hash-chained ledger. The server enforces it: a buy over the balance is rejected with HTTP 402, a sell over the holding with HTTP 400. Trades and wallet entries are written atomically, so money can never be invented.
 - **Full Data API:** `GET /api/agent/state` gives the agent its whole book and the whole market picture in one call: portfolio, wallet, holdings with profit and loss, recent trades, prices, and a chart block with trend, ATR, support, resistance and volume per symbol.
 
+## Sprites connectors
+
+The agent reaches its three connectors through the Sprites gateway, `https://api.sprites.dev/v1/gateway/<provider>/<connection_id>`. No API keys live inside the Sprite. The gateway attaches the credential, so the agent only ever holds a gateway URL.
+
+| Connector | Role | How it is used |
+| --- | --- | --- |
+| OpenRouter | The LLM brain | Advisory only, gated to real trade candidates. Model fallback: `openrouter/free`, then `recursive/flint-v1.0:free`, then `google/gemma-4-31b-it:free` and others. The rule still decides every trade. |
+| Firecrawl | News | Top 3 headlines per symbol per cycle, cached 30 minutes. Advisory only. |
+| Pinecone | Agent memory | Index `trade-sprite-memory` (1024 dims, cosine). Every trade and headline is stored as a vector. The agent recalls similar past trades before deciding. Advisory only. |
+
+A fourth connector, Neon, is connected in the Fly dashboard, but the agent has no code using it, so it is not claimed as used.
+
+Configuration: `OPENROUTER_GATEWAY_URL`, `FIRECRAWL_GATEWAY_URL`, `PINECONE_GATEWAY_URL` (or `*_CONNECTION_ID`, the agent builds the URL from the id). A direct API key is only a fallback. With neither set, the agent runs rule-only, news OFF, memory OFF.
+
 ## Run it
 
 ```bash
@@ -97,11 +111,13 @@ Run the agent (from the repo root, needs the dashboard URL):
 
 ```bash
 DASHBOARD_URL=http://localhost:3000 \
-FIRECRAWL_API_KEY=<your key> \
+OPENROUTER_GATEWAY_URL=https://api.sprites.dev/v1/gateway/openrouter/<connection_id> \
+FIRECRAWL_GATEWAY_URL=https://api.sprites.dev/v1/gateway/firecrawl/<connection_id> \
+PINECONE_GATEWAY_URL=https://api.sprites.dev/v1/gateway/pinecone/<connection_id> \
 node agent/index.js
 ```
 
-Useful flags: `--once` for a single cycle, `--dry-run` to log without posting. No key means no news and no language model, the rule still runs with 0 tokens. Token counts are only ever the real usage from an actual run, never made up.
+Useful flags: `--once` for a single cycle, `--dry-run` to log without posting. No gateway URL means no news, no language model and no memory, the rule still runs with 0 tokens. A direct API key (`OPENROUTER_API_KEY`, `FIRECRAWL_API_KEY`) is only a fallback. Token counts are only ever the real usage from an actual run, never made up.
 
 ## Layout
 
@@ -118,6 +134,6 @@ data/                 db.json + wallet.json (reseed on deploy)
 
 ## Built for Fly.io Hacksgiving 2026
 
-The agent lives on a Fly Sprite (`trade-sprite-agent`) and the dashboard runs as a Fly Machines app (`trade-sprite`). It uses the Firecrawl API for news and the dashboard's own API as its data source.
+The agent lives on a Fly Sprite (`trade-sprite-agent`) and the dashboard runs as a Fly Machines app (`trade-sprite`). It talks to OpenRouter, Firecrawl and Pinecone through the Sprites gateway, and uses the dashboard's own API as its data source.
 
 Paper trading only. No real money, no brokerage, no real trades. Nothing here is investment advice.
