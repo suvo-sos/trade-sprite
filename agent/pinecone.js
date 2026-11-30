@@ -16,13 +16,24 @@
  *   from Fly.io's request signature and attaches the stored credential.
  *   Discovery: GET https://api.sprites.dev/v1/gateway/list returns the
  *   connected providers with their gateway_base_url.
- *   Paths used (all verified against Fly's connector docs + the live
- *   Pinecone connector used by other Hacksgiving agents):
- *     POST /embed                     hosted embeddings (llama-text-embed-v2)
- *     POST /indexes/<name>/upsert    store vectors
- *     POST /indexes/<name>/query     similar-vector search
- *     POST /indexes/<name>/fetch     read a vector back (for outcome updates)
- *     POST /rerank                   bge-reranker-v2-m3 (optional, OFF by default)
+ *   Paths used (VERIFIED live from inside the Sprite, 2026-11-30 —
+ *   the gateway forwards path-for-path to the Pinecone data plane,
+ *   so the shapes mix: query is at the index root, the rest under
+ *   /vectors/ — that is Pinecone's own API layout):
+ *     POST /embed                                  hosted embeddings (llama-text-embed-v2)
+ *     POST /indexes/<name>/vectors/upsert         store vectors
+ *     POST /indexes/<name>/query                  similar-vector search
+ *     GET  /indexes/<name>/vectors/fetch?ids=...  read a vector back (for outcome updates)
+ *     POST /indexes/<name>/vectors/delete         delete vectors by id
+ *     POST /rerank                                bge-reranker-v2-m3 (optional, OFF by default)
+ *   NOTE: the first version of this file used /indexes/<name>/upsert
+ *   and /fetch without /vectors/ — the gateway rejected them
+ *   (403 "endpoint is not supported", 404 "could not resolve the
+ *   upstream resource"). Fixed 2026-11-30. /indexes/<name>/vectors/query
+ *   is NOT supported (403) — query stays at /indexes/<name>/query.
+ *   Rerank takes query as a plain string, not { text } (422 otherwise).
+ *   Upsert-to-query freshness: a just-upserted vector may take a few
+ *   seconds to appear in query results — that is normal, not an error.
  *   Index creation via the connector (POST /indexes) now works, but the
  *   index is created by the user in the Pinecone console — the agent
  *   never creates or deletes indexes.
@@ -98,6 +109,19 @@ async function gateway(path, body) {
   return res.json();
 }
 
+// GET through the gateway (Pinecone's fetch is a GET endpoint).
+async function gatewayGet(path) {
+  const res = await fetch(`${GATEWAY_BASE}${path}`, {
+    method: "GET",
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`gateway ${path} -> HTTP ${res.status}: ${text.slice(0, 200)}`);
+  }
+  return res.json();
+}
+
 // Embed one or more texts with Pinecone's hosted model. Returns an array
 // of number[] in input order, or null on any failure.
 export async function embed(texts, inputType = "passage") {
@@ -142,7 +166,7 @@ export async function upsert(records) {
   });
   if (!vectors.length) return false;
   try {
-    await gateway(`/indexes/${INDEX}/upsert`, { vectors, namespace: NAMESPACE });
+    await gateway(`/indexes/${INDEX}/vectors/upsert`, { vectors, namespace: NAMESPACE });
     return true;
   } catch (err) {
     logOnce("upsert", `upsert failed (${err.message}) — memory write skipped`);
@@ -172,7 +196,7 @@ export async function recall(queryText, { topK = 3, filter = null } = {}) {
       try {
         const ranked = await gateway("/rerank", {
           model: RERANK_MODEL,
-          query: { text: queryText },
+          query: queryText,
           documents: matches.map((m) => ({ id: m.id, text: m.text || m.id })),
           top_n: Math.min(matches.length, topK),
           return_documents: true,
@@ -270,7 +294,7 @@ export async function rememberNews(items) {
 export async function updateTradeOutcome(tradeId, realisedUsd, exitKind) {
   if (!enabled || !tradeId) return false;
   try {
-    const data = await gateway(`/indexes/${INDEX}/fetch`, { ids: [`trade-${tradeId}`], namespace: NAMESPACE });
+    const data = await gatewayGet(`/indexes/${INDEX}/vectors/fetch?ids=${encodeURIComponent(`trade-${tradeId}`)}&namespace=${encodeURIComponent(NAMESPACE)}`);
     const vec = data?.vectors?.[`trade-${tradeId}`];
     if (!vec || !Array.isArray(vec.values)) {
       logOnce("fetch", `outcome update: trade ${tradeId} not found in Pinecone — skipping`);
