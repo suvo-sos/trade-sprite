@@ -25,7 +25,7 @@ The agent checks every target each cycle. The moment one is crossed, it posts a 
 
 ## How it trades
 
-One cycle every 60 seconds. Each cycle it scores all 5 symbols on the same rule and trades at most one, the best opportunity.
+One cycle every 60 seconds. Each cycle it scores all 6 symbols on the same rule and trades at most one, the best opportunity.
 
 **The universe (pick one):**
 
@@ -36,6 +36,7 @@ One cycle every 60 seconds. Each cycle it scores all 5 symbols on the same rule 
 | ANT | Anthropic, the Claude maker (public since 19 Nov 2026, IPO priced $83, Nasdaq: ANT) |
 | GLD | SPDR Gold Shares, the gold commodity |
 | AAPL | Apple |
+| BTC-USD | Bitcoin, crypto, trades 24/7, fractional to 4dp only (never a whole coin) |
 
 **The rule:**
 

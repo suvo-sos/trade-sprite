@@ -16,7 +16,7 @@
  *   REFLECT  Journal the cycle, write the trade record, reduce context,
  *            and — after a trade — sleep 5 minutes (wakeup, see below)
  *
- * PICK-ONE universe — exactly these 5 symbols, fixed by the user:
+ * PICK-ONE universe — exactly these 6 symbols, fixed by the user:
  *   TSLA — Tesla (car company)
  *   NVDA — Nvidia (AI chips)
  *   ANT  — Anthropic, the Claude maker. PUBLIC: IPO priced $83 on
@@ -25,8 +25,10 @@
  *          ($81.3B). Do NOT call it private.
  *   GLD  — SPDR Gold Shares (gold commodity ETF)
  *   AAPL — Apple (Muse's pick)
- * BTC-USD and MSFT are NOT traded by this agent any more (BTC-USD stays
- * on the dashboard chart for viewing only).
+ *   BTC-USD — Bitcoin (crypto, trades 24/7, fractional to 4dp only —
+ *          never a whole coin; one whole BTC is ~$60k, far above the books)
+ * MSFT is NOT traded by this agent (it stays on the dashboard chart
+ * for viewing only).
  *
  * MISSION — the reason the agent trades:
  *   Grow the starting $1,000 as much as possible. The money is not for
@@ -41,7 +43,7 @@
  *
  * Strategy (simple, explainable mean-reversion, ALL-IN / ALL-OUT,
  * PICK-ONE per cycle):
- *   Every cycle the agent fetches all 5 quotes, scores them on the same
+ *   Every cycle the agent fetches all 6 quotes, scores them on the same
  *   rule, and trades AT MOST ONE symbol — the best opportunity:
  *   - TAKE-LOSS first: a holding at or below its recorded stop (set at
  *     entry: just below the nearest support, else entry − 1.5× ATR) is
@@ -59,7 +61,8 @@
  *   - If nothing qualifies, no trade — the ranking is logged so it is
  *     visible why (best BUY dip and best SELL gain, both under threshold).
  *   Never spends cash it doesn't have, never sells shares it doesn't
- *   hold. All 5 symbols trade in whole shares.
+ *   hold. The 5 stocks trade in whole shares; BTC-USD trades fractional
+ *   to 4dp, never a whole coin.
  *   Consequence: one dip buy can use the whole virtual cash balance,
  *   leaving nothing for other symbols until the position is sold.
  *
@@ -178,14 +181,16 @@ import { fileURLToPath } from "url";
 import * as Tools from "./tools.js";
 import * as Pinecone from "./pinecone.js";
 
-// PICK-ONE universe — exactly these 5, in the user's listed order.
-// All are whole-share equities/ETF; `crypto` is false for all of them.
+// PICK-ONE universe — exactly these 6, in the user's listed order.
+// The 5 stocks are whole-share equities/ETF; BTC-USD is crypto,
+// fractional to 4dp (never whole — one coin costs far more than either book).
 const SYMBOLS = [
   { symbol: "TSLA", name: "Tesla Inc.", crypto: false, decimals: 0 },
   { symbol: "NVDA", name: "NVIDIA Corp.", crypto: false, decimals: 0 },
   { symbol: "ANT", name: "Anthropic", crypto: false, decimals: 0 },
   { symbol: "GLD", name: "SPDR Gold Shares", crypto: false, decimals: 0 },
   { symbol: "AAPL", name: "Apple Inc.", crypto: false, decimals: 0 },
+  { symbol: "BTC-USD", name: "Bitcoin", crypto: true, decimals: 4 },
 ];
 
 const BUY_DIP_PCT = Number(process.env.BUY_DIP_PCT || 2); // buy when down >= this % vs prev close
@@ -682,10 +687,11 @@ function fmtQty(def, qty) {
 // LONG-book buys are fractional to 3dp (paper trading): one AAPL share
 // costs more than the $300 long book, so a whole-share long book could
 // only ever buy NVDA/ANT. A long position sells with its exact qty, so a
-// fractional long holding always sells in full.
+// fractional long holding always sells in full. BTC keeps its own 4dp
+// (never coarser): longQtyDef takes the finer of the two precisions.
 const LONG_QTY_DECIMALS = 3;
 function longQtyDef(def) {
-  return { ...def, decimals: LONG_QTY_DECIMALS };
+  return { ...def, decimals: Math.max(LONG_QTY_DECIMALS, def.decimals) };
 }
 
 // ---------------------------------------------------------------------------
@@ -834,7 +840,7 @@ async function llmAnalysis(quotes, holdings, newsDigest = "", toolDigest = "", m
         ],
         messages: [
           { role: "system", content: `You are a paper-trading assistant. ${MISSION} Reply in one short sentence per stock: BUY, SELL or HOLD and why. No real money is involved.` },
-          { role: "user", content: `Quotes (TSLA, NVDA, ANT, GLD, AAPL — paper trading, Friday-close replay, US market closed):\n${lines.join("\n")}${newsBlock}${toolBlock}${memoryBlock}${contextBlock}${missionBlock}\nRule: score all 5, SELL first if a holding is up >=3% vs avg cost or at its stop-loss, else BUY the biggest dip >=2% vs prev close. At most 1 trade.` },
+          { role: "user", content: `Quotes (TSLA, NVDA, ANT, GLD, AAPL, BTC-USD — paper trading, Friday-close replay, US market closed; BTC is live 24/7):\n${lines.join("\n")}${newsBlock}${toolBlock}${memoryBlock}${contextBlock}${missionBlock}\nRule: score all 6, SELL first if a holding is up >=3% vs avg cost or at its stop-loss, else BUY the biggest dip >=2% vs prev close. At most 1 trade.` },
         ],
         max_tokens: 300,
       }),
@@ -856,7 +862,7 @@ async function llmAnalysis(quotes, holdings, newsDigest = "", toolDigest = "", m
 }
 
 // ---------------------------------------------------------------------------
-// PICK-ONE decision — score all 5 symbols on the same rule, trade at most
+// PICK-ONE decision — score all 6 symbols on the same rule, trade at most
 // one. Two books, 70% short / 30% long. Priority: (0) TAKE-LOSS — a holding
 // at/below its recorded stop (either book); (1) TAKE-PROFIT — short holding
 // up >= 3%, long holding up >= 10%, biggest gain wins; (2) LONG TREND
@@ -890,7 +896,7 @@ function decide(quotes, portfolio, stops = {}, books = null, trendScores = {}) {
   const fmtGain = (s) =>
     s.gainPct === null ? `${s.q.symbol} no holding` : `${s.q.symbol} ${s.gainPct >= 0 ? "+" : ""}${s.gainPct.toFixed(1)}% vs avg cost`;
   const ranking =
-    `RANKING (5 symbols) — SELL by gain: ${scored.map(fmtGain).join(", ")} | ` +
+    `RANKING (6 symbols) — SELL by gain: ${scored.map(fmtGain).join(", ")} | ` +
     `BUY by dip: ${[...scored].sort((a, b) => a.dipPct - b.dipPct).map(fmtDip).join(", ")}`;
   const others = (picked) =>
     scored
@@ -1092,7 +1098,7 @@ async function runToolSuite(quotes, newsBySymbol, walletBalance) {
     }
     const news = newsBySymbol[s.symbol] || [];
     const catalysts = Tools.newsCatalysts(news);
-    const qtyEst = Math.floor(walletBalance / q.price) || 0;
+    const qtyEst = roundQty(s, walletBalance / q.price); // whole shares for stocks, fractional for BTC
     const trend = Tools.marketTrend(candles);
     const vol = Tools.volumeTool(candles);
     const liq = Tools.liquidityTool(candles, q.price, qtyEst);
@@ -1592,7 +1598,7 @@ async function main() {
   loadAgentState();
   log(`Trade Sprite agent v2 starting — dashboard ${DASHBOARD_URL}, interval ${INTERVAL_MS}ms, dry-run=${DRY_RUN}, once=${ONCE}`);
   log(`MISSION: ${MISSION} Targets: ${MISSION_TARGETS.map((t) => "$" + t.toLocaleString()).join(" → ")} | Next: ${nextMilestone() ? "$" + nextMilestone().toLocaleString() : "all reached"} | Hit so far: ${agentState.milestonesHit.map((t) => "$" + t.toLocaleString()).join(", ") || "none"}`);
-  log(`Symbols (PICK-ONE): ${SYMBOLS.map((s) => s.symbol).join(", ")} — score all 5 each cycle, trade at most 1 | Books: SHORT 70% ($700) dip >= ${BUY_DIP_PCT}% buy, sell +${SELL_GAIN_PCT}% / stop | LONG 30% ($300) strongest 1y trend >= ${LONG_TREND_MIN}, sell +${LONG_TAKE_PROFIT_PCT}% / stop -${LONG_STOP_PCT}% / trend break | cash = wallet balance ($1,000 start)`);
+  log(`Symbols (PICK-ONE): ${SYMBOLS.map((s) => s.symbol).join(", ")} — score all 6 each cycle, trade at most 1 | Books: SHORT 70% ($700) dip >= ${BUY_DIP_PCT}% buy, sell +${SELL_GAIN_PCT}% / stop | LONG 30% ($300) strongest 1y trend >= ${LONG_TREND_MIN}, sell +${LONG_TAKE_PROFIT_PCT}% / stop -${LONG_STOP_PCT}% / trend break | cash = wallet balance ($1,000 start)`);
   const llmRoute = openRouterRoute();
   log(`Price source: ${process.env.FINNHUB_API_KEY ? "Finnhub (key set)" : "Yahoo Finance (no key)"} | LLM analysis: ${llmRoute === "gateway" ? `OpenRouter via Sprites gateway (${gatewayLabel(OPENROUTER_GATEWAY_BASE)})` : llmRoute === "direct" ? "OpenRouter direct (key set)" : "OFF — rule-based, 0 tokens"}`);
   log(`News: ${FIRECRAWL_GATEWAY_BASE ? `Firecrawl via Sprites gateway (${gatewayLabel(FIRECRAWL_GATEWAY_BASE)}, 30-min cache per symbol)` : FIRECRAWL_API_KEY ? "Firecrawl direct (key set, 30-min cache per symbol)" : "OFF — no FIRECRAWL_API_KEY or FIRECRAWL_GATEWAY_URL"} | Pinecone memory: ${Pinecone.statusLine()} | Work dir: ${WORK_DIR} (cycles.jsonl, decisions.jsonl, state.json, news/, trades/, context.md) | Full Data API: GET /api/agent/state | Tools: ${Tools.TOOLS.map((t) => t.name).join(", ")}`);
